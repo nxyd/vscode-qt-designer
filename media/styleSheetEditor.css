@@ -1,0 +1,676 @@
+/*
+ * StyleSheetEditor dialog — VS Code theme via the --vscode-* custom properties the
+ * extension host injects into the webview (see media/preview.css for the fallbacks).
+ * QSS = Qt Style Sheets; the labels are intentionally untranslated here and come
+ * from the l10n bundle in media/styleSheetEditor.js.
+ */
+
+.qss-hidden { display: none !important; }
+
+/*
+ * The middle of the card: toolbar, buffer and the local-check list. It is the part that has to
+ * shrink in a narrow panel, so it takes the free height and scrolls while the head and footer stay put.
+ */
+.qss-body {
+  display: flex;
+  flex-flow: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+/* ---------- toolbar ---------- */
+
+.qss-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--vscode-panel-border, #333);
+  /* the buffer scrolls inside .qss-body, so the insert buttons stay on top of it */
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  flex: 0 0 auto;
+  background: var(--vscode-editorWidget-background, #252526);
+}
+
+/*
+ * Split button: the label runs the tool, the ▾ picks the QSS property it writes. The list is a
+ * menu drawn here (media/styleSheetEditor.js) rather than a <select>: a native popup is painted
+ * by the platform in system colours and ignores every --vscode-* variable, so it came out white
+ * on a dark card.
+ */
+.qss-split { position: relative; display: inline-flex; align-items: stretch; }
+.qss-split .qss-btn { border-radius: 3px 0 0 3px; }
+.qss-split-arrow {
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-left: 1px solid var(--vscode-widget-border, #666);
+  border-radius: 0 3px 3px 0;
+  background: var(--vscode-button-secondaryBackground, #383b40);
+  color: var(--vscode-button-secondaryForeground, #eee);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.qss-split-arrow:hover,
+.qss-split-arrow[aria-expanded="true"] { background: var(--vscode-button-secondaryHoverBackground, #494c52); }
+.qss-split-arrow:focus-visible { outline: 1px solid var(--vscode-focusBorder, #3794ff); outline-offset: -1px; }
+
+/* the property list itself: menu colours from the theme, and small enough for a narrow panel */
+.qss-property-menu {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  z-index: 9;
+  min-width: 168px;
+  max-width: min(240px, calc(100vw - 28px));
+  max-height: min(240px, 40vh);
+  overflow: auto;
+  padding: 4px;
+  box-sizing: border-box;
+  border: 1px solid var(--vscode-menu-border, #454545);
+  border-radius: 3px;
+  background: var(--vscode-menu-background, #252526);
+  color: var(--vscode-menu-foreground, #ccc);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.qss-property-item {
+  display: block;
+  width: 100%;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--vscode-menu-foreground, #ccc);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.qss-property-item:hover,
+.qss-property-item:focus {
+  background: var(--vscode-menu-selectionBackground, #094771);
+  color: var(--vscode-menu-selectionForeground, #fff);
+  outline: none;
+}
+
+.qss-property-item:focus-visible { outline: 1px solid var(--vscode-focusBorder, #0e639c); outline-offset: -2px; }
+
+/* ---------- source editor ---------- */
+
+.qss-src {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 8em;
+  margin: 0;
+  padding: 8px 10px;
+  box-sizing: border-box;
+  border: 0;
+  border-top: 1px solid var(--vscode-input-border, transparent);
+  background: var(--vscode-input-background, #3c3c3c);
+  color: var(--vscode-input-foreground, #ccc);
+  font-family: var(--vscode-editor-font-family, Consolas, "Courier New", monospace);
+  font-size: var(--vscode-editor-font-size, 13px);
+  line-height: 1.45;
+  white-space: pre;
+  overflow: auto;
+  resize: none;
+  outline: none;
+  tab-size: 4;
+}
+
+.qss-src:focus {
+  box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, #0e639c);
+}
+
+.qss-src::placeholder { color: var(--vscode-input-placeholderForeground, #888); }
+
+/* ---------- syntax summary ---------- */
+
+.qss-problems {
+  flex: 0 0 auto;
+  max-height: 30vh;
+  overflow: auto;
+  padding: 6px 12px;
+  border-top: 1px solid var(--vscode-panel-border, #333);
+  box-sizing: border-box;
+}
+
+.qss-summary {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+
+.qss-summary.qss-ok { color: var(--vscode-charts-green, #89d185); }
+
+.qss-issues { margin: 0; padding: 0; list-style: none; }
+
+.qss-issue { display: flex; gap: 8px; align-items: baseline; padding: 1px 0; }
+
+.qss-issue-kind {
+  flex: 0 0 auto;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  color: var(--vscode-descriptionForeground, #999);
+}
+
+.qss-issue-msg { flex: 1 1 auto; min-width: 0; }
+
+.qss-issue-line {
+  flex: 0 0 auto;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  color: var(--vscode-charts-orange, #cca700);
+  cursor: pointer;
+}
+
+.qss-issue-line:hover { text-decoration: underline; }
+
+.qss-issue-line.qss-line-head { display: none; }
+
+/* ---------- footer ---------- */
+
+.qss-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--vscode-panel-border, #333);
+}
+
+.qss-status {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--vscode-descriptionForeground, #999);
+}
+
+.qss-status.qss-err { color: var(--vscode-errorForeground, #f48771); }
+
+.qss-status.qss-warn { color: var(--vscode-editorWarning-foreground, #cca700); }
+
+.qss-status.qss-ok { color: var(--vscode-charts-green, #89d185); }
+
+.qss-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+
+/* ---------- buttons ---------- */
+
+.qss-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 2px;
+  background: var(--vscode-button-secondaryBackground, #3a3d41);
+  color: var(--vscode-button-secondaryForeground, #eee);
+  font-size: 12px;
+  font-family: inherit;
+  line-height: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.qss-btn:hover { background: var(--vscode-button-secondaryHoverBackground, #45494e); }
+
+.qss-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder, #0e639c); outline-offset: 1px; }
+
+.qss-btn-primary {
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #fff);
+}
+
+.qss-btn-primary:hover { background: var(--vscode-button-hoverBackground, #1177bb); }
+
+.qss-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--vscode-descriptionForeground, #999);
+}
+
+.qss-btn-ghost:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.5));
+  color: var(--vscode-editorWidget-foreground, #eee);
+}
+
+
+.qss-danger { color: var(--vscode-errorForeground, #f48771); }
+
+/* ---------- value choosers ---------- */
+
+.qss-chooser-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.32);
+}
+
+.qss-pop {
+  display: flex;
+  flex-direction: column;
+  width: min(420px, 100%);
+  min-width: 0;
+  max-height: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--vscode-panel-border, #454545);
+  border-radius: 4px;
+  background: var(--vscode-editorWidget-background, #2b2b2b);
+  color: var(--vscode-editorWidget-foreground, #ccc);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.qss-pop-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--vscode-panel-border, #454545);
+}
+
+.qss-pop-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.qss-pop-property {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground, #aaa);
+}
+
+.qss-pop-fields {
+  min-height: 0;
+  overflow: auto;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.qss-pop-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--vscode-panel-border, #454545);
+}
+
+.qss-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.qss-field[hidden] { display: none; }
+
+.qss-field-label { font-size: 12px; }
+
+.qss-input {
+  flex: 1 1 120px;
+  min-width: 60px;
+  padding: 3px 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--vscode-input-border, #3c3c3c);
+  border-radius: 2px;
+  background: var(--vscode-input-background, #3c3c3c);
+  color: var(--vscode-input-foreground, #ccc);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.qss-input:focus { outline: 1px solid var(--vscode-focusBorder, #0e639c); outline-offset: -1px; }
+
+.qss-num { flex: 0 0 70px; }
+
+select.qss-input { padding: 2px 4px; }
+
+/* ---------- color dialog (QColorDialog): palette left, spectrum and fields right ---------- */
+
+.qss-pop.qss-pop-color { width: min(560px, 100%); }
+
+.qss-color-body {
+  display: grid;
+  grid-template-columns: minmax(0, 190px) minmax(0, 1fr);
+  gap: 10px 14px;
+  align-items: start;
+  min-width: 0;
+}
+
+.qss-color-palette {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  align-content: start;
+}
+
+.qss-color-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.qss-color-custom { padding-top: 2px; }
+
+.qss-color-swatch {
+  min-height: 16px;
+  padding: 0;
+  border: 1px solid var(--vscode-panel-border, #454545);
+  border-radius: 2px;
+  background: var(--vscode-input-background, #3c3c3c);
+  cursor: pointer;
+}
+
+.qss-color-swatch:hover { border-color: var(--vscode-focusBorder, #3794ff); }
+
+.qss-color-swatch:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, #3794ff);
+  outline-offset: 1px;
+}
+
+.qss-color-swatch.qss-color-empty {
+  background: repeating-conic-gradient(#5a5a5a 0% 25%, #3c3c3c 0% 50%) 0 / 8px 8px;
+  cursor: default;
+}
+
+.qss-color-eyedrop,
+.qss-color-add {
+  justify-content: center;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.qss-color-eyedrop:disabled { opacity: 0.5; cursor: default; }
+
+.qss-color-main { display: grid; gap: 8px; min-width: 0; }
+
+.qss-color-spectrum {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 18px;
+  gap: 6px;
+  height: 132px;
+  min-width: 0;
+}
+
+/* x is the hue (the full spectrum), y the saturation: full saturation on top, white at the bottom */
+.qss-color-plane {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--vscode-panel-border, #454545);
+  border-radius: 2px;
+  cursor: crosshair;
+  touch-action: none;
+  background:
+    linear-gradient(to top, #fff, rgba(255, 255, 255, 0)),
+    linear-gradient(to right, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%,
+      #0000ff 67%, #ff00ff 83%, #ff0000 100%);
+}
+
+.qss-color-dot {
+  position: absolute;
+  left: var(--qss-x, 100%);
+  top: var(--qss-y, 0%);
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
+.qss-color-brightness {
+  position: relative;
+  border: 1px solid var(--vscode-panel-border, #454545);
+  border-radius: 2px;
+  cursor: ns-resize;
+  touch-action: none;
+  /* from the current hue and saturation at full brightness down to black */
+  background: linear-gradient(to bottom, var(--qss-top, #fff), #000);
+}
+
+.qss-color-thumb {
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  top: var(--qss-y, 0%);
+  height: 3px;
+  margin-top: -1px;
+  border-radius: 1px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
+.qss-color-plane:focus-visible,
+.qss-color-brightness:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, #3794ff);
+  outline-offset: 1px;
+}
+
+/* the checkerboard shows the alpha of the color */
+.qss-color-preview {
+  min-height: 26px;
+  border: 1px solid var(--vscode-panel-border, #454545);
+  border-radius: 2px;
+  background: linear-gradient(var(--qss-color), var(--qss-color)),
+    repeating-conic-gradient(#aaa 0% 25%, #eee 0% 50%) 0 / 10px 10px;
+}
+
+.qss-color-numbers { display: grid; gap: 6px; }
+
+.qss-color-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px 8px;
+}
+
+.qss-color-row-tail { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+
+/* the label sits above the field so the full names fit a narrow column */
+.qss-color-row .qss-field {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.qss-color-row .qss-field-label {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground, #999);
+}
+
+.qss-color-num {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  padding: 2px 4px;
+  text-align: left;
+  font-family: inherit;
+  font-size: 12px;
+  border: 1px solid var(--vscode-input-border, #3c3c3c);
+  border-radius: 2px;
+  background: var(--vscode-input-background, #3c3c3c);
+  color: var(--vscode-input-foreground, #ccc);
+}
+
+.qss-color-num:focus {
+  outline: 1px solid var(--vscode-focusBorder, #3794ff);
+  outline-offset: -1px;
+}
+
+.qss-hex {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.qss-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+}
+
+.qss-field-grid .qss-input {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+.qss-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--vscode-descriptionForeground, #999);
+  overflow-wrap: anywhere;
+}
+
+.qss-flags { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+
+.qss-flag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
+
+.qss-flag input { margin: 0; }
+
+/* palette roles */
+
+.qss-roles-head {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 8px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground, #999);
+}
+
+.qss-roles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 3px;
+  max-height: 30vh;
+  overflow: auto;
+}
+
+.qss-role {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.qss-role:hover { background: var(--vscode-list-hoverBackground, rgba(90, 93, 94, 0.25)); }
+
+.qss-role:focus-visible { outline: 1px solid var(--vscode-focusBorder, #0e639c); }
+
+.qss-role-dot {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--vscode-panel-border, #555);
+  border-radius: 3px;
+}
+
+.qss-role-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.qss-role-hex {
+  flex: 0 0 auto;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground, #999);
+}
+
+/* gradient stops */
+
+.qss-stops { display: flex; flex-direction: column; gap: 4px; }
+
+.qss-stop { display: flex; align-items: center; gap: 6px; }
+
+.qss-stop-pos { flex: 0 0 62px; }
+
+/* resource browser */
+
+.qss-res-actions { display: flex; gap: 6px; }
+
+.qss-res-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 24vh;
+  overflow: auto;
+  border: 1px solid var(--vscode-panel-border, #3c3c3c);
+  border-radius: 2px;
+}
+
+.qss-res-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.qss-res-item:hover, .qss-res-item[aria-selected="true"] {
+  background: var(--vscode-list-activeSelectionBackground, rgba(9, 90, 136, 0.4));
+  color: var(--vscode-list-activeSelectionForeground, #fff);
+}
+
+.qss-res-thumb {
+  flex: 0 0 auto;
+  max-width: 28px;
+  max-height: 22px;
+  border: 1px solid var(--vscode-panel-border, #555);
+  border-radius: 2px;
+  background: var(--vscode-editor-background, #1e1e1e);
+  object-fit: contain;
+}
+
+.qss-res-thumb-ph {
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border: 1px dashed var(--vscode-panel-border, #555);
+  border-radius: 2px;
+}
+
+.qss-res-path { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- narrow panels ---------- */
+
+@media (max-width: 620px) {
+  .qss-tools, .qss-foot { padding-left: 10px; padding-right: 10px; }
+  .qss-src { padding: 6px 8px; }
+  .qss-actions { width: 100%; margin-left: 0; }
+  .qss-actions .qss-btn { flex: 1 1 auto; justify-content: center; }
+  /* the color dialog stacks its two columns instead of squeezing them */
+  .qss-color-body { grid-template-columns: minmax(0, 1fr); }
+  .qss-color-spectrum { height: 110px; }
+  .qss-property-menu { min-width: 150px; max-width: calc(100vw - 24px); max-height: min(190px, 38vh); }
+  .qss-roles { grid-template-columns: 1fr; }
+}
