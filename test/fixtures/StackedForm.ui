@@ -1,0 +1,59 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ui version="4.0">
+ <class>StackedForm</class>
+ <widget name="StackedForm" class="QWidget">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>410</width>
+    <height>242</height>
+   </rect>
+  </property>
+  <widget name="stack" class="QStackedWidget">
+   <property name="geometry">
+    <rect>
+     <x>20</x>
+     <y>20</y>
+     <width>370</width>
+     <height>200</height>
+    </rect>
+   </property>
+   <property name="currentIndex">
+    <number>0</number>
+   </property>
+   <widget name="step1" class="QWidget">
+    <widget name="title1" class="QLabel">
+     <property name="geometry">
+      <rect>
+       <x>19</x>
+       <y>25</y>
+       <width>260</width>
+       <height>44</height>
+      </rect>
+     </property>
+     <property name="text">
+      <string>Step one</string>
+     </property>
+    </widget>
+   </widget>
+   <widget name="step2" class="QWidget">
+    <widget name="title2" class="QLabel">
+     <property name="geometry">
+      <rect>
+       <x>19</x>
+       <y>25</y>
+       <width>260</width>
+       <height>44</height>
+      </rect>
+     </property>
+     <property name="text">
+      <string>Step two</string>
+     </property>
+    </widget>
+   </widget>
+  </widget>
+ </widget>
+ <resources />
+ <connections />
+</ui>

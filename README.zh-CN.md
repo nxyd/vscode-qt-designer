@@ -1,0 +1,115 @@
+# Qt Designer for VS Code
+
+[English](README.md) | 简体中文
+
+在 VS Code 中设计和编辑 Qt Widgets 窗体。预览使用你安装的 Qt 按原生控件样式、字体和项目资源渲染。设计修改保存到原有的 `.ui` 文件，可以继续用 Qt Designer 打开。
+
+![示例标签页窗体的控件箱、设计画布和控件树](media/screenshots/designer-canvas.png)
+
+## 主要功能
+
+- **在画布上设计。** 从控件箱拖入控件，移动、缩放和框选控件。
+- **吸附与对齐。** 拖动时实时显示边缘、中心和等边距参考线，也可以用工具栏批量对齐控件。
+- **编辑控件属性。** 通过控件树定位控件，在分组折叠的属性面板中编辑或复位属性。双击支持的控件可就地编辑文本或数值。
+- **管理布局和页面。** 支持水平、垂直、网格和表单布局，也可以添加弹簧。拖动控件可调整布局顺序或插入网格行列。标签页、堆叠页和工具箱页面支持增删及换序。
+- **预览应用样式。** 可切换当前 Qt 套件提供的样式，并加载 `.qrc` 资源和全局 Qt 样式表。
+
+![选中示例标签后展开字体属性](media/screenshots/designer-properties.png)
+
+## 吸附与对齐
+
+- **拖动时吸附。** 拖入或移动自由定位的控件时，可以吸附到同层控件的边缘、中心，以及容器的边缘或中心。拖动缩放手柄时，当前调整的边也能吸附。按住 `Alt` 可暂时跳过对齐和等边距参考线。
+- **对齐到整排或整列的中心。** 同类型、同尺寸且等间距排列的控件可以作为一个整体。例如把标签拖到一排 LED 下方，可以对齐到整排 LED 的中心。
+- **匹配相对两侧的边距。** 将单个控件或多个选中控件移到容器另一侧，可以匹配相对边的空白距离。参考线会标出两边的距离，所选控件保持原有相对间距。
+- **批量对齐和分布。** 同一容器内选中两个或更多自由定位的控件后，可以用工具栏对齐边缘和中心、统一尺寸，或让控件之间及容器两端的空隙相等。选中三个或更多控件时，还可以在原有范围内均匀分布。
+
+## 开始使用
+
+使用 VS Code 1.75 或更新版本并信任工作区。安装 Qt 5 或 Qt 6 桌面开发套件，包含 Qt Widgets、Qt UI Tools（`QUiLoader` 头文件和库）以及 `qmake`。扩展首次打开窗体时，会用与套件匹配的编译器和构建工具编译并缓存渲染器。
+
+### Windows
+
+通过 Qt Online Installer 或 Maintenance Tool 安装桌面套件。编译器类型和架构应与所选 Qt 套件一致。 [Qt for Windows](https://doc.qt.io/qt-6/windows.html)
+
+- **MinGW**。在安装器的开发工具中选装匹配的 MinGW，将 `Qt\Tools\mingw...\bin` 加入 `PATH`，让 VS Code 能找到 `g++` 和 `mingw32-make`。修改后重启 VS Code。
+- **MSVC**。安装 Visual Studio 或 Build Tools for Visual Studio，勾选 **使用 C++ 的桌面开发** 和 Windows SDK。打开与 Qt 套件架构匹配的 Developer Command Prompt，运行 `code .` 启动 VS Code，使扩展能找到 `cl` 和 `nmake`。 [Microsoft C++ 命令行环境](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line)
+
+### Linux
+
+按所需 Qt 版本安装开发包。
+
+**Ubuntu 和 Debian**
+
+```sh
+# Qt 6
+sudo apt update
+sudo apt install build-essential qt6-base-dev qt6-tools-dev qmake6
+
+# Qt 5
+sudo apt update
+sudo apt install build-essential qtbase5-dev qttools5-dev qt5-qmake
+```
+
+Qt 6 使用 `/usr/bin/qmake6`。Qt 5 可使用 `/usr/lib/qt5/bin/qmake`（若存在），也可执行 `/usr/bin/qmake -query QT_VERSION` 核对系统默认版本。在 Ubuntu 上，这些 Qt 开发包位于 Universe 软件源。 [Qt 6 Tools 软件包](https://packages.ubuntu.com/noble/qt6-tools-dev) · [Qt 5 Tools 软件包](https://packages.ubuntu.com/noble/amd64/libdevel/qttools5-dev)
+
+**Fedora（Qt 6）**
+
+```sh
+sudo dnf install gcc-c++ make qt6-qtbase-devel qt6-qttools-devel
+rpm -ql qt6-qtbase-devel | grep -E '/qmake(6|-qt6)?$'
+```
+
+第二条命令会列出 Qt 6 套件中的 `qmake` 路径。 [Fedora Qt Base 软件包](https://packages.fedoraproject.org/pkgs/qt6-qtbase/qt6-qtbase-devel/) · [Fedora Qt Tools 软件包](https://packages.fedoraproject.org/pkgs/qt6-qttools/qt6-qttools-devel/)
+
+### macOS
+
+安装 Xcode，并用 `xcode-select` 选中该安装，让系统能使用 Apple Clang 和 `make`。通过 Qt Online Installer 安装 **macOS Desktop** 套件，选择与系统版本及架构兼容的 Qt。在套件的 `bin` 目录查找 `qmake`，Qt 6 通常位于 `macos`，Qt 5 通常位于 `clang_64`。 [Qt for macOS](https://doc.qt.io/qt-6/macos.html)
+
+### 指定 qmake
+
+扩展会先尝试 `qtDesigner.qmakePath`，再从 `PATH` 和常见 Qt 安装目录探测。安装了多个 Qt 版本时，可运行 **首选项：打开工作区设置 (JSON)**，填写所需套件中 `qmake` 的绝对路径。下表是常见示例，请替换为实际路径。
+
+| 主机 | `qtDesigner.qmakePath` 示例 |
+| --- | --- |
+| Windows（MinGW） | `C:/Qt/6.8.3/mingw_64/bin/qmake.exe` |
+| Windows（MSVC） | `C:/Qt/6.8.3/msvc2022_64/bin/qmake.exe` |
+| Linux（Qt 6） | `/usr/bin/qmake6` |
+| Linux（Qt 5） | `/usr/lib/qt5/bin/qmake` |
+| macOS | `/Users/alex/Qt/6.8.3/macos/bin/qmake` |
+
+```json
+{
+  "qtDesigner.qmakePath": "/usr/bin/qmake6"
+}
+```
+
+使用 **Remote SSH** 时，Qt 和构建工具装在远程主机，`qtDesigner.qmakePath` 也填写远程主机上的路径。Linux 渲染器采用离屏渲染，可直接在没有 X11 转发的 SSH 环境使用。可用该套件的 `qmake -query QT_VERSION` 核对版本。如果构建失败，打开 **输出** 面板，查看 **Qt Designer** 通道里的实际 `qmake` 路径和编译错误。修正后运行 **Qt Designer: 重建渲染器**。
+
+### 打开或新建窗体
+
+在 `.ui` 文件上选择 **打开方式… → UI Editor**。如需新建窗体，右键点击文件浏览器中的文件夹，选择 **Qt Designer: 新建窗体**，再选择主窗口、对话框或普通窗口并设置尺寸。
+
+选择 **在文本编辑器中打开** 可以直接编辑 XML。在画布上，方向键按栅格步长移动自由定位的控件，按住 `Shift` 时每步移动 1 px。`Ctrl+A` 或 `Cmd+A` 可全选可见控件。
+
+## 预览设置
+
+顶部工具栏中的样式、栅格显隐和间距只作用于当前打开的设计器。长期默认值可在 VS Code 用户或工作区设置中配置。关闭并重新打开设计器后，会重新读取这些默认值。
+
+| 设置 | 用途 |
+| --- | --- |
+| `qtDesigner.qmakePath` | 指定 Qt 套件中的 `qmake`。 |
+| `qtDesigner.style`、`qtDesigner.paletteFrom`、`qtDesigner.font` | 设置预览样式、标准调色板和字体（`字体名,点大小`）。 |
+| `qtDesigner.styleSheet` | 全局样式表，支持 `.qss` 文件路径或直接填写 QSS。 |
+| `qtDesigner.extraRcc` | 额外的 `.qrc` 或已编译的 `.rcc` 资源，路径相对工作区根目录。 |
+| `qtDesigner.showGrid`、`qtDesigner.gridSize`、`qtDesigner.canvasColor` | 设置栅格显隐、间距和画布底色。 |
+| `qtDesigner.liveUpdate` | 编辑 XML 时同步更新预览。 |
+
+通过 **Qt Designer: 刷新** 重新加载窗体及其资源。
+
+## 预览范围
+
+扩展根据 `.ui` 定义渲染窗体。提升后的控件按可用的 Qt 基类显示，其他自定义控件以占位形式显示。运行时信号处理与自定义绘制等代码由应用程序执行。
+
+## 许可
+
+这是一个独立扩展，采用 [MIT 许可证](LICENSE)。渲染器使用你安装的 Qt。

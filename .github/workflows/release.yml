@@ -1,0 +1,35 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  publish:
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Prepare manifest and package VSIX
+        run: |
+          node scripts/prepare-marketplace.js
+          npm exec -- vsce package --no-dependencies --githubBranch "$GITHUB_REF_NAME" --out qt-designer.vsix
+      - name: Publish VSIX
+        run: npm exec -- vsce publish --oidc --packagePath qt-designer.vsix

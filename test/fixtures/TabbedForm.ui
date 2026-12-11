@@ -1,0 +1,236 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ui version="4.0">
+ <class>TabbedForm</class>
+ <widget name="TabbedForm" class="QWidget">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>620</width>
+    <height>420</height>
+   </rect>
+  </property>
+  <widget name="tabWidget" class="QTabWidget">
+   <property name="geometry">
+    <rect>
+     <x>20</x>
+     <y>18</y>
+     <width>580</width>
+     <height>340</height>
+    </rect>
+   </property>
+   <property name="currentIndex">
+    <number>0</number>
+   </property>
+   <widget name="page1" class="QWidget">
+    <attribute name="title">
+     <string>General</string>
+    </attribute>
+    <widget name="heading1" class="QLabel">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>21</y>
+       <width>400</width>
+       <height>34</height>
+      </rect>
+     </property>
+     <property name="text">
+      <string>General settings</string>
+     </property>
+    </widget>
+    <widget name="input1" class="QLineEdit">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>63</y>
+       <width>220</width>
+       <height>36</height>
+      </rect>
+     </property>
+    </widget>
+    <widget name="themePicker" class="FixtureComboBox">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>115</y>
+       <width>190</width>
+       <height>32</height>
+      </rect>
+     </property>
+     <item>
+      <property name="text">
+       <string>Ocean</string>
+      </property>
+     </item>
+     <item>
+      <property name="text">
+       <string>Forest</string>
+      </property>
+     </item>
+     <item>
+      <property name="text">
+       <string>Dawn</string>
+      </property>
+     </item>
+    </widget>
+    <widget name="scrollArea" class="QScrollArea">
+     <property name="geometry"><rect><x>235</x><y>62</y><width>250</width><height>170</height></rect></property>
+     <widget name="scrollContent" class="QWidget">
+      <property name="geometry"><rect><x>0</x><y>0</y><width>400</width><height>240</height></rect></property>
+     </widget>
+    </widget>
+   </widget>
+   <widget name="page2" class="QWidget">
+    <attribute name="title">
+     <string>Display</string>
+    </attribute>
+    <widget name="heading2" class="QLabel">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>21</y>
+       <width>400</width>
+       <height>34</height>
+      </rect>
+     </property>
+     <property name="text">
+      <string>Display settings</string>
+     </property>
+    </widget>
+    <widget name="input2" class="QLineEdit">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>63</y>
+       <width>220</width>
+       <height>36</height>
+      </rect>
+     </property>
+    </widget>
+   </widget>
+   <widget name="page3" class="QWidget">
+    <attribute name="title">
+     <string>Updates</string>
+    </attribute>
+    <widget name="heading3" class="QLabel">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>21</y>
+       <width>400</width>
+       <height>34</height>
+      </rect>
+     </property>
+     <property name="text">
+      <string>Updates settings</string>
+     </property>
+    </widget>
+    <widget name="input3" class="QLineEdit">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>63</y>
+       <width>220</width>
+       <height>36</height>
+      </rect>
+     </property>
+    </widget>
+   </widget>
+   <widget name="page4" class="QWidget">
+    <attribute name="title">
+     <string>Storage</string>
+    </attribute>
+    <widget name="heading4" class="QLabel">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>21</y>
+       <width>400</width>
+       <height>34</height>
+      </rect>
+     </property>
+     <property name="text">
+      <string>Storage settings</string>
+     </property>
+    </widget>
+    <widget name="input4" class="QLineEdit">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>63</y>
+       <width>220</width>
+       <height>36</height>
+      </rect>
+     </property>
+    </widget>
+   </widget>
+   <widget name="page5" class="QWidget">
+    <attribute name="title">
+     <string>Summary</string>
+    </attribute>
+    <widget name="heading5" class="QLabel">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>21</y>
+       <width>400</width>
+       <height>34</height>
+      </rect>
+     </property>
+     <property name="text">
+      <string>Summary settings</string>
+     </property>
+    </widget>
+    <widget name="input5" class="QLineEdit">
+     <property name="geometry">
+      <rect>
+       <x>20</x>
+       <y>63</y>
+       <width>220</width>
+       <height>36</height>
+      </rect>
+     </property>
+    </widget>
+   </widget>
+  </widget>
+  <widget name="btn_ok_" class="QPushButton">
+   <property name="geometry">
+    <rect>
+     <x>365</x>
+     <y>369</y>
+     <width>108</width>
+     <height>32</height>
+    </rect>
+   </property>
+   <property name="text">
+    <string>OK</string>
+   </property>
+  </widget>
+  <widget name="btn_apply_" class="QPushButton">
+   <property name="geometry">
+    <rect>
+     <x>490</x>
+     <y>369</y>
+     <width>108</width>
+     <height>32</height>
+    </rect>
+   </property>
+   <property name="text">
+    <string>Apply</string>
+   </property>
+  </widget>
+  <zorder>tabWidget</zorder>
+  <zorder>btn_ok_</zorder>
+  <zorder>btn_apply_</zorder>
+ </widget>
+ <customwidgets>
+  <customwidget>
+   <class>FixtureComboBox</class>
+   <extends>QComboBox</extends>
+   <header>fixture.h</header>
+  </customwidget>
+ </customwidgets>
+ <resources />
+ <connections />
+</ui>

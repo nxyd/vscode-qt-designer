@@ -1,0 +1,14 @@
+.github/**
+.gitignore
+.nvmrc
+.vscodeignore
+.vscode/**
+dist/**
+docs/**
+scripts/**
+src/**
+test/**
+node_modules/**
+package-lock.json
+tsconfig.json
+**/*.map

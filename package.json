@@ -1,0 +1,341 @@
+{
+  "name": "qt-designer",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "0.2.39",
+  "publisher": "xiaoyongdong",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nxyd/vscode-qt-designer.git"
+  },
+  "homepage": "https://github.com/nxyd/vscode-qt-designer",
+  "bugs": {
+    "url": "https://github.com/nxyd/vscode-qt-designer/issues"
+  },
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "qt",
+    "qtdesigner",
+    "designer",
+    "ui",
+    "preview"
+  ],
+  "main": "./out/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": false,
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "%workspaceTrust.description%"
+    }
+  },
+  "activationEvents": [
+    "onCommand:qtui.createForm",
+    "onCustomEditor:qtui.editor"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "xml",
+        "extensions": [
+          ".ui"
+        ]
+      }
+    ],
+    "configurationDefaults": {
+      "workbench.editorAssociations": {
+        "*.ui": "qtui.editor"
+      }
+    },
+    "customEditors": [
+      {
+        "viewType": "qtui.editor",
+        "displayName": "%editor.displayName%",
+        "selector": [
+          {
+            "filenamePattern": "*.ui"
+          }
+        ],
+        "priority": "default"
+      }
+    ],
+    "commands": [
+      {
+        "command": "qtui.createForm",
+        "title": "%command.createForm%",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "qtui.previewToSide",
+        "title": "%command.openDesigner%",
+        "category": "%category%",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "qtui.openText",
+        "title": "%command.openText%",
+        "category": "%category%",
+        "icon": "$(code)"
+      },
+      {
+        "command": "qtui.refresh",
+        "title": "%command.refresh%",
+        "category": "%category%",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "qtui.undo",
+        "title": "%command.undo%",
+        "category": "%category%",
+        "icon": "$(discard)"
+      },
+      {
+        "command": "qtui.redo",
+        "title": "%command.redo%",
+        "category": "%category%",
+        "icon": "$(redo)"
+      },
+      {
+        "command": "qtui.selectAll",
+        "title": "%command.selectAll%",
+        "category": "%category%",
+        "enablement": "activeCustomEditorId == qtui.editor || activeEditor == qtui.editor"
+      },
+      {
+        "command": "qtui.nudge",
+        "title": "%command.nudge%",
+        "category": "%category%"
+      },
+      {
+        "command": "qtui.rebuildHelper",
+        "title": "%command.rebuildHelper%",
+        "category": "%category%"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "qtui.openText",
+          "when": "activeCustomEditorId == qtui.editor",
+          "group": "navigation"
+        },
+        {
+          "command": "qtui.undo",
+          "when": "activeCustomEditorId == qtui.editor",
+          "group": "navigation@1"
+        },
+        {
+          "command": "qtui.redo",
+          "when": "activeCustomEditorId == qtui.editor",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "qtui.previewToSide",
+          "when": "resourceExtname == .ui",
+          "group": "qtui@1"
+        },
+        {
+          "command": "qtui.openText",
+          "when": "resourceExtname == .ui",
+          "group": "qtui@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "qtui.createForm",
+          "group": "qtui@0"
+        },
+        {
+          "command": "qtui.previewToSide",
+          "when": "resourceExtname == .ui",
+          "group": "qtui@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "qtui.previewToSide",
+          "when": "resourceExtname == .ui"
+        },
+        {
+          "command": "qtui.openText",
+          "when": "resourceExtname == .ui"
+        },
+        {
+          "command": "qtui.nudge",
+          "when": "false"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "qtui.previewToSide",
+        "key": "ctrl+shift+v",
+        "when": "resourceExtname == .ui"
+      },
+      {
+        "command": "qtui.selectAll",
+        "key": "ctrl+a",
+        "mac": "cmd+a",
+        "when": "(activeCustomEditorId == qtui.editor || activeEditor == qtui.editor) && !inputFocus"
+      },
+      {
+        "command": "qtui.nudge",
+        "key": "left",
+        "when": "(activeCustomEditorId == qtui.editor || activeEditor == qtui.editor) && qtui.hasSelection",
+        "args": {
+          "dx": -1,
+          "dy": 0
+        }
+      },
+      {
+        "command": "qtui.nudge",
+        "key": "right",
+        "when": "(activeCustomEditorId == qtui.editor || activeEditor == qtui.editor) && qtui.hasSelection",
+        "args": {
+          "dx": 1,
+          "dy": 0
+        }
+      },
+      {
+        "command": "qtui.nudge",
+        "key": "up",
+        "when": "(activeCustomEditorId == qtui.editor || activeEditor == qtui.editor) && qtui.hasSelection",
+        "args": {
+          "dx": 0,
+          "dy": -1
+        }
+      },
+      {
+        "command": "qtui.nudge",
+        "key": "down",
+        "when": "(activeCustomEditorId == qtui.editor || activeEditor == qtui.editor) && qtui.hasSelection",
+        "args": {
+          "dx": 0,
+          "dy": 1
+        }
+      },
+      {
+        "command": "qtui.nudge",
+        "key": "shift+left",
+        "when": "(activeCustomEditorId == qtui.editor || activeEditor == qtui.editor) && qtui.hasSelection",
+        "args": {
+          "dx": -10,
+          "dy": 0
+        }
+      },
+      {
+        "command": "qtui.nudge",
+        "key": "shift+right",
+        "when": "(activeCustomEditorId == qtui.editor || activeEditor == qtui.editor) && qtui.hasSelection",
+        "args": {
+          "dx": 10,
+          "dy": 0
+        }
+      },
+      {
+        "command": "qtui.nudge",
+        "key": "shift+up",
+        "when": "(activeCustomEditorId == qtui.editor || activeEditor == qtui.editor) && qtui.hasSelection",
+        "args": {
+          "dx": 0,
+          "dy": -10
+        }
+      },
+      {
+        "command": "qtui.nudge",
+        "key": "shift+down",
+        "when": "(activeCustomEditorId == qtui.editor || activeEditor == qtui.editor) && qtui.hasSelection",
+        "args": {
+          "dx": 0,
+          "dy": 10
+        }
+      }
+    ],
+    "configuration": {
+      "title": "%config.title%",
+      "properties": {
+        "qtDesigner.qmakePath": {
+          "type": "string",
+          "default": "",
+          "description": "%config.qmakePath.description%"
+        },
+        "qtDesigner.liveUpdate": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.liveUpdate.description%"
+        },
+        "qtDesigner.extraRcc": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "%config.extraRcc.description%"
+        },
+        "qtDesigner.canvasColor": {
+          "type": "string",
+          "default": "",
+          "description": "%config.canvasColor.description%"
+        },
+        "qtDesigner.showGrid": {
+          "type": "boolean",
+          "default": true,
+          "description": "%config.showGrid.description%"
+        },
+        "qtDesigner.gridSize": {
+          "type": "number",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 200,
+          "description": "%config.gridSize.description%"
+        },
+        "qtDesigner.style": {
+          "type": "string",
+          "default": "",
+          "description": "%config.style.description%"
+        },
+        "qtDesigner.font": {
+          "type": "string",
+          "default": "",
+          "description": "%config.font.description%"
+        },
+        "qtDesigner.styleSheet": {
+          "type": "string",
+          "default": "",
+          "description": "%config.styleSheet.description%"
+        },
+        "qtDesigner.paletteFrom": {
+          "type": "string",
+          "default": "",
+          "description": "%config.paletteFrom.description%"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "vscode:prepublish": "npm run compile",
+    "package:vsix": "vsce package --no-dependencies --allow-missing-repository --no-rewrite-relative-links",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node test/align.js && node test/tree.js && node test/uiXml.js && node test/client.js && node test/render-all.js && node test/smoke.js && node test/e2e.js"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.30",
+    "@types/vscode": "^1.75.0",
+    "@vscode/vsce": "4.1.1",
+    "typescript": "^5.4.5"
+  },
+  "l10n": "./l10n"
+}

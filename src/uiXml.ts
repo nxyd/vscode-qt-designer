@@ -1,0 +1,1941 @@
+/**
+ * .ui (Qt Designer XML) parsing with byte offsets and line numbers, used to
+ *   1) map widgets in the render result back to source lines;
+ *   2) write property changes back with a minimal diff.
+ *
+ * The parser has to be forgiving: half-typed XML must never crash the preview.
+ */
+
+/**
+ * Localization helper.
+ *
+ * `uiXml` is pure logic and is also loaded by the tests without the `vscode`
+ * module, so `vscode.l10n` is resolved lazily and the English source is used
+ * as the fallback.
+ */
+function localize(message: string, ...args: (string | number | boolean)[]): string {
+    try {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        const vscode = require('vscode') as typeof import('vscode');
+        return vscode.l10n.t(message, ...args);
+    } catch {
+        return message;
+    }
+}
+
+export interface XmlNode {
+    tag: string;
+    attrs: Record<string, string>;
+    start: number;
+    openEnd: number;
+    end: number;
+    line: number;
+    children: XmlNode[];
+    text: string;
+}
+
+const ENTITIES: Record<string, string> = {
+    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+};
+
+function decode(s: string): string {
+    return s.replace(/&(#(?:[0-9]+|[xX][0-9a-fA-F]+)|[a-zA-Z]+);/g, (m, body: string) => {
+        if (body[0] === '#') {
+            const code = body[1] === 'x' || body[1] === 'X'
+                ? parseInt(body.slice(2), 16)
+                : parseInt(body.slice(1), 10);
+            return code <= 0x10ffff ? String.fromCodePoint(code) : m;
+        }
+        return ENTITIES[body] ?? m;
+    });
+}
+
+export function escapeXml(s: string): string {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+export function parseXml(source: string, strict = false): XmlNode | null {
+    const n = source.length;
+    let i = 0;
+    let line = 1;
+    const roots: XmlNode[] = [];
+    const stack: XmlNode[] = [];
+
+    const advance = (to: number): void => {
+        for (let k = i; k < to && k < n; k++) {
+            if (source.charCodeAt(k) === 10) { line++; }
+        }
+        i = to;
+    };
+
+    const current = (): XmlNode | undefined => stack[stack.length - 1];
+
+    while (i < n) {
+        const lt = source.indexOf('<', i);
+        if (lt < 0) {
+            const t = decode(source.slice(i));
+            const c = current();
+            if (c) { c.text += t; }
+            break;
+        }
+        if (lt > i) {
+            const t = decode(source.slice(i, lt));
+            const c = current();
+            if (c) { c.text += t; }
+            advance(lt);
+        }
+
+        // comment / declaration / DOCTYPE / CDATA
+        if (source.startsWith('<!--', i)) {
+            const e = source.indexOf('-->', i + 4);
+            advance(e < 0 ? n : e + 3);
+            continue;
+        }
+        if (source.startsWith('<![CDATA[', i)) {
+            const e = source.indexOf(']]>', i + 9);
+            const c = current();
+            if (c) { c.text += source.slice(i + 9, e < 0 ? n : e); }
+            advance(e < 0 ? n : e + 3);
+            continue;
+        }
+        if (source.startsWith('<?', i) || source.startsWith('<!', i)) {
+            const e = source.indexOf('>', i);
+            advance(e < 0 ? n : e + 1);
+            continue;
+        }
+
+        // closing tag
+        if (source.startsWith('</', i)) {
+            const e = source.indexOf('>', i);
+            const name = source.slice(i + 2, e < 0 ? n : e).trim();
+            if (strict && (e < 0 || stack[stack.length - 1]?.tag !== name)) { return null; }
+            advance(e < 0 ? n : e + 1);
+            // tolerant: walk up until a node with the same tag shows up
+            for (let k = stack.length - 1; k >= 0; k--) {
+                if (stack[k].tag === name) {
+                    stack[k].end = i;
+                    stack.length = k;
+                    break;
+                }
+            }
+            continue;
+        }
+
+        // opening tag
+        const node: XmlNode = {
+            tag: '', attrs: {}, start: i, openEnd: i, end: i, line,
+            children: [], text: '',
+        };
+        let j = i + 1;
+        while (j < n && /[^\s/>]/.test(source[j])) { j++; }
+        node.tag = source.slice(i + 1, j);
+
+        // attributes
+        for (;;) {
+            while (j < n && /\s/.test(source[j])) {
+                if (source.charCodeAt(j) === 10) { /* line numbers are tracked in advance() */ }
+                j++;
+            }
+            if (j >= n) { break; }
+            if (source[j] === '/' || source[j] === '>') { break; }
+            const nameStart = j;
+            while (j < n && /[^\s=/>]/.test(source[j])) { j++; }
+            const attrName = source.slice(nameStart, j);
+            if (!attrName) { j++; continue; }
+            while (j < n && /\s/.test(source[j])) { j++; }
+            let attrValue = '';
+            if (source[j] === '=') {
+                j++;
+                while (j < n && /\s/.test(source[j])) { j++; }
+                const quote = source[j];
+                if (quote === '"' || quote === "'") {
+                    const close = source.indexOf(quote, j + 1);
+                    attrValue = source.slice(j + 1, close < 0 ? n : close);
+                    j = close < 0 ? n : close + 1;
+                } else {
+                    const s0 = j;
+                    while (j < n && /[^\s/>]/.test(source[j])) { j++; }
+                    attrValue = source.slice(s0, j);
+                }
+            }
+            node.attrs[attrName] = decode(attrValue);
+        }
+
+        const selfClose = source[j] === '/';
+        if (selfClose) { j++; }
+        while (j < n && source[j] !== '>') { j++; }
+        node.openEnd = Math.min(j + 1, n);
+        advance(node.openEnd);
+        node.end = node.openEnd;
+
+        const parent = current();
+        if (parent) { parent.children.push(node); } else { roots.push(node); }
+
+        if (!selfClose) {
+            stack.push(node);
+        }
+    }
+
+    if (strict && (stack.length || roots.length !== 1)) { return null; }
+    // wrap up: unclosed nodes get their end pushed to the end of the text
+    for (const s of stack) { if (s.end < s.openEnd) { s.end = n; } }
+
+    return roots.find((r) => r.tag === 'ui') ?? roots[0] ?? null;
+}
+
+// ------------------------------------------------------------------ properties
+
+export interface UiProp {
+    rawValue?: string;
+    /** Type tag used in the XML: string / number / bool / enum / rect / size / point ... */
+    kind: string;
+    /** Normalized string value (used for display and editing) */
+    value: string;
+    node: XmlNode;
+    name: string;
+}
+
+export interface UiWidget {
+    name: string;
+    cls: string;
+    line: number;
+    node: XmlNode;
+    props: Map<string, UiProp>;
+    /**
+     * `<attribute>` node, not a `<property>`.
+     * Page titles of QTabWidget / QStackedWidget (title) and QToolBox (label) live here,
+     * which is why those widgets have no text property to edit.
+     */
+    attrs: Map<string, UiProp>;
+    /** Inside a <layout>: the layout positions the widget, manual alignment is not allowed */
+    inLayout: boolean;
+    parent?: XmlNode;
+    layoutItem?: XmlNode;
+    layout?: XmlNode;
+}
+
+function childText(node: XmlNode, tag: string): string {
+    const c = node.children.find((x) => x.tag === tag);
+    return c ? c.text.trim() : '';
+}
+
+const DATE_FIELDS = ['year', 'month', 'day'];
+const TIME_FIELDS = ['hour', 'minute', 'second'];
+
+function readCalendarValue(node: XmlNode): string {
+    const join = (fields: string[], delimiter: string): string => fields.map((field) =>
+        childText(node, field).padStart(field === 'year' ? 4 : 2, '0')).join(delimiter);
+    const date = join(DATE_FIELDS, '-');
+    const time = join(TIME_FIELDS, ':');
+    return node.tag === 'date' ? date : node.tag === 'time' ? time : date + 'T' + time;
+}
+
+function calendarParts(kind: string, value: string): [string, number][] | undefined {
+    const [date, time] = kind === 'datetime' ? value.split('T')
+        : kind === 'date' ? [value, ''] : ['', value];
+    const parts: [string, number][] = [];
+    if (kind !== 'time') {
+        if (!date || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) { return undefined; }
+        const [year, month, day] = date.split('-').map(Number);
+        const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+        const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        if (year < 1 || month < 1 || month > 12 || day < 1 || day > days[month - 1]) { return undefined; }
+        parts.push(['year', year], ['month', month], ['day', day]);
+    }
+    if (kind !== 'date') {
+        if (!time || !/^[0-9]{2}:[0-9]{2}(:[0-9]{2})?$/.test(time)) { return undefined; }
+        const [hour, minute, second = 0] = time.split(':').map(Number);
+        if (hour > 23 || minute > 59 || second > 59) { return undefined; }
+        parts.push(['hour', hour], ['minute', minute], ['second', second]);
+    }
+    if (kind === 'datetime' && value.split('T').length !== 2) { return undefined; }
+    return parts;
+}
+
+function isCalendarKind(kind: string): boolean {
+    return kind === 'date' || kind === 'time' || kind === 'datetime';
+}
+
+function propValue(node: XmlNode): { kind: string; value: string } {
+    const c = node.children[0];
+    if (!c) { return { kind: 'string', value: '' }; }
+    switch (c.tag) {
+        case 'date':
+        case 'time':
+        case 'datetime':
+            return { kind: c.tag, value: readCalendarValue(c) };
+        case 'rect': {
+            const x = childText(c, 'x'), y = childText(c, 'y');
+            const w = childText(c, 'width'), h = childText(c, 'height');
+            return { kind: 'rect', value: `${x},${y},${w},${h}` };
+        }
+        case 'size':
+            return { kind: 'size', value: `${childText(c, 'width')}x${childText(c, 'height')}` };
+        case 'point':
+            return { kind: 'point', value: `${childText(c, 'x')},${childText(c, 'y')}` };
+        case 'sizepolicy': {
+            const hs = childText(c, 'hsizetype'), vs = childText(c, 'vsizetype');
+            return { kind: 'sizepolicy', value: `${hs}/${vs}` };
+        }
+        case 'string':
+        case 'cstring':
+            return { kind: c.tag, value: c.text };
+        case 'font':
+            return { kind: 'font', value: c.text.trim() };
+        case 'iconset':
+        case 'pixmap': {
+            const normal = childText(c, 'normaloff') || childText(c, 'normalon') || c.text.trim();
+            return { kind: c.tag, value: normal };
+        }
+        default:
+            return { kind: c.tag, value: c.text.trim() };
+    }
+}
+
+export interface UiIndex {
+    widgets: Map<string, UiWidget[]>;
+    spacers: Map<string, UiWidget[]>;
+    /** All widgets in document order (used to pair same-named widgets by position) */
+    ordered: UiWidget[];
+    customWidgets: Record<string, string>;
+    qrcIncludes: string[];
+}
+
+export function indexUi(root: XmlNode | null, source?: string): UiIndex {
+    const index: UiIndex = {
+        widgets: new Map(), spacers: new Map(), ordered: [], customWidgets: {}, qrcIncludes: [],
+    };
+    if (!root) { return index; }
+
+    const visit = (node: XmlNode, inLayout: boolean, parent?: XmlNode, layoutItem?: XmlNode, layout?: XmlNode): void => {
+        for (const child of node.children) {
+            if (child.tag === 'widget' || (child.tag === 'spacer' && layoutItem && layout)) {
+                const spacer = child.tag === 'spacer';
+                const name = child.attrs['name'] ?? '';
+                const cls = spacer ? 'QSpacerItem' : child.attrs['class'] ?? '';
+                const props = new Map<string, UiProp>();
+                const attrs = new Map<string, UiProp>();
+                for (const p of child.children) {
+                    if (p.tag !== 'property' && p.tag !== 'attribute') { continue; }
+                    const pname = p.attrs['name'] ?? '';
+                    if (!pname) { continue; }
+                    const { kind, value } = propValue(p);
+                    const item: UiProp = { name: pname, kind, value, node: p };
+                    const valueNode = p.children[0];
+                    if (source && valueNode && STRUCTURED_KINDS.has(kind)) {
+                        item.rawValue = source.slice(valueNode.start, valueNode.end);
+                    }
+                    if (p.tag === 'attribute') { attrs.set(pname, item); }
+                    else { props.set(pname, item); }
+                }
+                const w: UiWidget = {
+                    name, cls, line: child.line, node: child, props, attrs, inLayout, parent, layoutItem, layout,
+                };
+                if (name) {
+                    const entries = spacer ? index.spacers : index.widgets;
+                    const list = entries.get(name) ?? [];
+                    list.push(w);
+                    entries.set(name, list);
+                }
+                if (!spacer) {
+                    index.ordered.push(w);
+                    visit(child, false, child); // children are absolutely positioned unless they have a layout
+                }
+            } else if (child.tag === 'layout') {
+                visit(child, true, parent, undefined, child);
+            } else if (child.tag === 'item') {
+                visit(child, inLayout, parent, inLayout ? child : undefined, layout);
+            } else if (child.tag === 'customwidget') {
+                const cls = childText(child, 'class');
+                const ext = childText(child, 'extends');
+                if (cls && ext) { index.customWidgets[cls] = ext; }
+                visit(child, false);
+            } else if (child.tag === 'include' && node.tag === 'resources') {
+                const loc = child.attrs['location'];
+                if (loc) { index.qrcIncludes.push(loc); }
+            } else {
+                visit(child, inLayout, parent);
+            }
+        }
+    };
+    visit(root, false);
+    return index;
+}
+
+// --------------------------------------------------------------------- editing
+
+export const STRUCTURED_KINDS = new Set([
+    'iconset', 'pixmap', 'palette', 'cursorShape', 'cursor', 'locale', 'brush', 'url', 'rectf', 'stringlist',
+]);
+
+const SUPPORTED_KINDS = new Set([
+    'string', 'cstring', 'number', 'double', 'bool', 'enum', 'set',
+    'size', 'point', 'rect', 'uint', 'longlong', 'date', 'time', 'datetime',
+]);
+
+export function isEditableKind(kind: string): boolean {
+    return SUPPORTED_KINDS.has(kind) || STRUCTURED_KINDS.has(kind);
+}
+
+function structuredValue(kind: string, raw: string): string | undefined {
+    const value = raw.trim();
+    if (!value.startsWith('<')) {
+        if (kind === 'iconset') { return '<iconset><normaloff>' + escapeXml(value) + '</normaloff></iconset>'; }
+        if (kind === 'url') { return '<url><string>' + escapeXml(value) + '</string></url>'; }
+        if (kind === 'pixmap' || kind === 'cursorShape') {
+            return '<' + kind + '>' + escapeXml(value) + '</' + kind + '>';
+        }
+        return undefined;
+    }
+    if (/<[!?]/.test(value)) { return undefined; }
+    const root = parseXml(value, true);
+    return root?.tag === kind && root.start === 0 && root.end === value.length ? value : undefined;
+}
+
+/** Strip the leading indent of a fragment (the insertion point already carries it) */
+function stripLeadingIndent(fragment: string, indent: string): string {
+    if (!indent) { return fragment; }
+    return fragment.startsWith(indent) ? fragment.slice(indent.length) : fragment;
+}
+
+function indentOf(source: string, offset: number): string {
+    const lineStart = source.lastIndexOf('\n', offset - 1) + 1;
+    const prefix = source.slice(lineStart, offset);
+    const m = /^[ \t]*/.exec(prefix);
+    return m ? m[0] : '';
+}
+
+function renderPropertyXml(
+    name: string, kind: string, rawValue: string, indent: string, tag = 'property',
+): string {
+    const inner = indent + ' ';
+    const v = rawValue;
+    if (STRUCTURED_KINDS.has(kind)) {
+        return `${indent}<${tag} name="${name}">\n${inner}${structuredValue(kind, v)}\n${indent}</${tag}>`;
+    }
+    switch (kind) {
+        case 'date':
+        case 'time':
+        case 'datetime': {
+            const fields = calendarParts(kind, v) ?? [];
+            return [
+                indent + '<' + tag + ' name="' + name + '">',
+                inner + '<' + kind + '>',
+                ...fields.map(([field, value]) => inner + ' <' + field + '>' + value + '</' + field + '>'),
+                inner + '</' + kind + '>',
+                indent + '</' + tag + '>',
+            ].join('\n');
+        }
+        case 'rect': {
+            const [x = '0', y = '0', w = '0', h = '0'] = v.split(',');
+            return `${indent}<${tag} name="${name}">\n`
+                + `${inner}<rect>\n`
+                + `${inner} <x>${escapeXml(x.trim())}</x>\n`
+                + `${inner} <y>${escapeXml(y.trim())}</y>\n`
+                + `${inner} <width>${escapeXml(w.trim())}</width>\n`
+                + `${inner} <height>${escapeXml(h.trim())}</height>\n`
+                + `${inner}</rect>\n`
+                + `${indent}</${tag}>`;
+        }
+        case 'size': {
+            const m = /^\s*(\d+)\s*[x×,\s]\s*(\d+)\s*$/.exec(v);
+            const w = m ? m[1] : '0';
+            const h = m ? m[2] : '0';
+            return `${indent}<${tag} name="${name}">\n`
+                + `${inner}<size>\n`
+                + `${inner} <width>${w}</width>\n`
+                + `${inner} <height>${h}</height>\n`
+                + `${inner}</size>\n`
+                + `${indent}</${tag}>`;
+        }
+        case 'point': {
+            const m = /^\s*(-?\d+)\s*[,x\s]\s*(-?\d+)\s*$/.exec(v);
+            const x = m ? m[1] : '0';
+            const y = m ? m[2] : '0';
+            return `${indent}<${tag} name="${name}">\n`
+                + `${inner}<point>\n`
+                + `${inner} <x>${x}</x>\n`
+                + `${inner} <y>${y}</y>\n`
+                + `${inner}</point>\n`
+                + `${indent}</${tag}>`;
+        }
+        default:
+            return `${indent}<${tag} name="${name}">\n`
+                + `${inner}<${kind}>${escapeXml(v)}</${kind}>\n`
+                + `${indent}</${tag}>`;
+    }
+}
+
+export interface EditResult {
+    text?: string;
+    error?: string;
+}
+
+/** Write one property of a widget back into the .ui text with a minimal diff. */
+/** String values keep Qt translation markers, comments and the property type. */
+function replaceString(source: string, node: XmlNode | undefined, kind: string, value: string): string | undefined {
+    if (!node || node.tag !== kind || (kind !== 'string' && kind !== 'cstring') || node.children.length) {
+        return undefined;
+    }
+    const escaped = escapeXml(value);
+    if (node.openEnd === node.end) {
+        const opening = source.slice(node.start, node.openEnd);
+        if (!opening.endsWith('/>')) { return undefined; }
+        return source.slice(0, node.start) + opening.slice(0, -2) + '>'
+            + escaped + '</' + kind + '>' + source.slice(node.end);
+    }
+    const close = source.lastIndexOf('</', node.end - 1);
+    if (close < node.openEnd) { return undefined; }
+    return source.slice(0, node.openEnd) + escaped + source.slice(close);
+}
+
+function expandEmptyElement(source: string, node: XmlNode, replacement: string): string | undefined {
+    if (node.openEnd !== node.end || source.slice(node.openEnd - 2, node.openEnd) !== '/>') {
+        return undefined;
+    }
+    const indent = indentOf(source, node.start);
+    return source.slice(0, node.openEnd - 2) + '>\n' + replacement
+        + '\n' + indent + '</' + node.tag + '>' + source.slice(node.end);
+}
+
+export function setWidgetProperty(
+    source: string,
+    widget: Pick<UiWidget, "node" | "props">,
+    propName: string,
+    kind: string,
+    value: string,
+): EditResult {
+    if (isCalendarKind(kind) && !calendarParts(kind, value)) {
+        return { error: localize('Invalid date or time') };
+    }
+    if (!isEditableKind(kind)) {
+        return { error: localize('Unsupported property type {0} ({1})', kind, propName) };
+    }
+    if (STRUCTURED_KINDS.has(kind) && structuredValue(kind, value) === undefined) {
+        return { error: localize('Enter a valid <{0}> value', kind) };
+    }
+
+    const existing = widget.props.get(propName);
+    if (existing) {
+        const stringEdit = replaceString(source, existing.node.children[0], kind, value);
+        if (stringEdit !== undefined) { return { text: stringEdit }; }
+        const indent = indentOf(source, existing.node.start);
+        // `before` already contains this line's indent, so the rendered fragment must not
+        // add it again - otherwise every write doubles the indent and the file explodes.
+        const replacement = stripLeadingIndent(
+            renderPropertyXml(propName, kind, value, indent), indent);
+        const before = source.slice(0, existing.node.start);
+        const after = source.slice(existing.node.end);
+        return { text: before + replacement + after };
+    }
+
+    const indent = indentOf(source, widget.node.start) + ' ';
+    return insertWidgetProperty(source, widget, renderPropertyXml(propName, kind, value, indent), indent);
+}
+
+function insertWidgetProperty(source: string, widget: Pick<UiWidget, "node">, replacement: string, indent: string): EditResult {
+    const children = widget.node.children;
+    const props = children.filter((c) => c.tag === 'property');
+    if (props.length > 0) {
+        const anchor = props[props.length - 1];
+        return { text: source.slice(0, anchor.end) + '\n' + replacement + source.slice(anchor.end) };
+    }
+    const firstNonProp = children.find((c) => c.tag !== 'attribute');
+    if (firstNonProp) {
+        // same thing here: the insertion point already carries the leading indent
+        return {
+            text: source.slice(0, firstNonProp.start)
+                + stripLeadingIndent(replacement, indent) + '\n'
+                + source.slice(firstNonProp.start),
+        };
+    }
+    const expanded = expandEmptyElement(source, widget.node, replacement);
+    if (expanded !== undefined) { return { text: expanded }; }
+    const closeIdx = source.lastIndexOf('</' + widget.node.tag + '>', widget.node.end - 1);
+    if (closeIdx >= 0 && closeIdx >= widget.node.start) {
+        return { text: source.slice(0, closeIdx) + replacement + '\n' + source.slice(closeIdx) };
+    }
+    return { error: localize('Could not find an insertion point') };
+}
+
+interface CompoundField {
+    name: string;
+    label: string;
+    kind: 'number' | 'bool' | 'string' | 'enum';
+    min?: number;
+    max?: number;
+    options?: string[];
+}
+
+const SIZE_POLICY_NAMES = new Map([
+    [0, 'Fixed'], [1, 'Minimum'], [4, 'Maximum'], [5, 'Preferred'],
+    [3, 'MinimumExpanding'], [7, 'Expanding'], [13, 'Ignored'],
+]);
+const FONT_ANTIALIASING = ['PreferDefault', 'NoAntialias', 'PreferAntialias'];
+
+const COORDINATE_FIELDS: CompoundField[] = [
+    { name: 'x', label: 'X', kind: 'number' },
+    { name: 'y', label: 'Y', kind: 'number' },
+];
+
+const SIZE_FIELDS: CompoundField[] = [
+    { name: 'width', label: localize('Width'), kind: 'number', min: 0 },
+    { name: 'height', label: localize('Height'), kind: 'number', min: 0 },
+];
+
+export const COMPOUND_FIELDS: ReadonlyMap<string, readonly CompoundField[]> = new Map([
+    ['rect', [...COORDINATE_FIELDS, ...SIZE_FIELDS]],
+    ['size', SIZE_FIELDS],
+    ['point', COORDINATE_FIELDS],
+    ['font', [
+        { name: 'family', label: localize('Font family'), kind: 'string' },
+        { name: 'pointsize', label: localize('Point size'), kind: 'number', min: 1 },
+        { name: 'bold', label: localize('Bold'), kind: 'bool' },
+        { name: 'italic', label: localize('Italic'), kind: 'bool' },
+        { name: 'underline', label: localize('Underline'), kind: 'bool' },
+        { name: 'strikeout', label: localize('Strikeout'), kind: 'bool' },
+        { name: 'kerning', label: localize('Kerning'), kind: 'bool' },
+        { name: 'stylestrategy', label: localize('Antialiasing'), kind: 'enum', options: FONT_ANTIALIASING },
+    ]],
+    ['sizepolicy', [
+        { name: 'hsizetype', label: localize('Horizontal policy'), kind: 'enum', options: [...SIZE_POLICY_NAMES.values()] },
+        { name: 'vsizetype', label: localize('Vertical policy'), kind: 'enum', options: [...SIZE_POLICY_NAMES.values()] },
+        { name: 'horstretch', label: localize('Horizontal stretch'), kind: 'number', min: 0, max: 255 },
+        { name: 'verstretch', label: localize('Vertical stretch'), kind: 'number', min: 0, max: 255 },
+    ]],
+]);
+
+export function compoundPropertyValues(
+    kind: string, value: string, parts: Record<string, string | number | boolean> | undefined, ui?: UiProp,
+): Record<string, string> {
+    const fields = COMPOUND_FIELDS.get(kind) ?? [];
+    const numbers = kind === 'size' ? value.split('x') : value.split(',');
+    const node = ui?.node.children[0];
+    return Object.fromEntries(fields.map((field, i) => {
+        const child = node?.children.find((c) => c.tag === field.name);
+        const xml = child?.text.trim() ?? node?.attrs[field.name];
+        const runtime = parts?.[field.name] ?? (kind === 'font' || kind === 'sizepolicy' ? '' : numbers[i]);
+        let data = String(xml ?? runtime ?? '');
+        if (field.name === 'stylestrategy' && !FONT_ANTIALIASING.includes(data)) {
+            const legacy = node ? childText(node, 'antialiasing') : '';
+            const effective = String(parts?.stylestrategy ?? (legacy === 'false' ? 'NoAntialias' : 'PreferDefault'));
+            data = FONT_ANTIALIASING.includes(effective) ? effective : 'PreferDefault';
+        } else if (kind === 'sizepolicy' && field.kind === 'enum') {
+            data = data && (SIZE_POLICY_NAMES.get(Number(data)) ?? data);
+        } else if (field.kind === 'bool') {
+            data = /^(true|1)$/i.test(data) ? 'true' : 'false';
+        }
+        return [field.name, data];
+    }));
+}
+
+export function fontOverrideFields(field: string): string[] {
+    if (field === 'bold') { return ['bold', 'weight']; }
+    if (field === 'stylestrategy') { return ['stylestrategy', 'antialiasing']; }
+    return [field];
+}
+
+export function resetProperty(source: string, property: XmlNode, field?: string): string {
+    if (!field) { return withoutNodes(source, [property]); }
+    const font = property.children[0];
+    if (font?.tag !== 'font') { return source; }
+    const tags = fontOverrideFields(field);
+    const removed = font.children.filter((node) => tags.includes(node.tag));
+    if (!removed.length) { return source; }
+    return withoutNodes(source, removed.length === font.children.length ? [property] : removed);
+}
+
+export function setCompoundField(
+    source: string, widget: UiWidget, prop: string, kind: string, fieldName: string, raw: string,
+    otherValues: Record<string, string>,
+): EditResult {
+    const field = COMPOUND_FIELDS.get(kind)?.find((candidate) => candidate.name === fieldName);
+    if (!field) { return { error: localize('Unknown property field') }; }
+    const value = raw.trim();
+    if ((field.kind === 'number' && (!/^-?\d+$/.test(value) || !Number.isInteger(Number(value))
+        || Number(value) < (field.min ?? -2147483648) || Number(value) > (field.max ?? 2147483647)))
+        || (field.options && !field.options.includes(value))
+        || (field.kind === 'bool' && value !== 'true' && value !== 'false')
+        || (field.kind === 'string' && !value)) {
+        return { error: localize('{0} has an invalid value', field.label) };
+    }
+
+    const existing = widget.props.get(prop);
+    const node = existing?.node.children[0];
+    if (node && node.tag !== kind) {
+        return { error: localize('The XML type of the property changed, refresh and try again') };
+    }
+    const child = node?.children.find((c) => c.tag === fieldName);
+    const attr = kind === 'sizepolicy' && field.kind === 'enum';
+    const escaped = escapeXml(value);
+    if (child) {
+        const childValue = attr
+            ? String([...SIZE_POLICY_NAMES].find(([, name]) => name === value)?.[0])
+            : escaped;
+        const opening = source.slice(child.start, child.openEnd);
+        if (opening.endsWith('/>')) {
+            return { text: source.slice(0, child.openEnd - 2) + '>' + childValue
+                + '</' + fieldName + '>' + source.slice(child.end) };
+        }
+        const close = source.lastIndexOf('</', child.end - 1);
+        if (close >= child.openEnd) {
+            return { text: source.slice(0, child.openEnd) + childValue + source.slice(close) };
+        }
+        return { error: localize('The XML of the property field is incomplete') };
+    }
+
+    if (node) {
+        const opening = source.slice(node.start, node.openEnd);
+        if (attr) {
+            const pattern = new RegExp('(\\s' + fieldName + '\\s*=\\s*)(["\'])(.*?)\\2');
+            const updated = pattern.test(opening)
+                ? opening.replace(pattern, (_, prefix, quote) => prefix + quote + escaped + quote)
+                : opening.replace(/(\/?>)$/, ' ' + fieldName + '="' + escaped + '"$1');
+            return { text: source.slice(0, node.start) + updated + source.slice(node.openEnd) };
+        }
+        const element = '<' + fieldName + '>' + escaped + '</' + fieldName + '>';
+        if (opening.endsWith('/>')) {
+            return { text: source.slice(0, node.openEnd - 2) + '>' + element
+                + '</' + kind + '>' + source.slice(node.end) };
+        }
+        const close = source.lastIndexOf('</', node.end - 1);
+        if (close >= node.openEnd) {
+            const indent = indentOf(source, node.start);
+            const line = source.lastIndexOf('\n', close - 1) + 1;
+            if (!source.slice(line, close).trim()) {
+                return { text: source.slice(0, line) + indent + ' ' + element + '\n' + source.slice(line) };
+            }
+            return { text: source.slice(0, close) + element + source.slice(close) };
+        }
+        return { error: localize('The XML of the compound property is incomplete') };
+    }
+
+    const values = { ...otherValues, [fieldName]: value };
+    // Unset font fields inherit from the parent or style. Editing one field must
+    // not turn the currently inherited values into explicit overrides.
+    const fields = kind === 'font' ? [field] : COMPOUND_FIELDS.get(kind) ?? [];
+    if (fields.some((part) => !values[part.name])) {
+        return { error: localize('Other fields of this property are missing') };
+    }
+    const attrs = fields.filter((part) => kind === 'sizepolicy' && part.kind === 'enum')
+        .map((part) => ' ' + part.name + '="' + escapeXml(values[part.name]) + '"').join('');
+    const indent = indentOf(source, existing?.node.start ?? widget.node.start) + (existing ? '' : ' ');
+    const children = fields.filter((part) => kind !== 'sizepolicy' || part.kind !== 'enum').map((part) =>
+        indent + '  <' + part.name + '>' + escapeXml(values[part.name]) + '</' + part.name + '>').join('\n');
+    const replacement = indent + '<property name="' + prop + '">\n'
+        + indent + ' <' + kind + attrs + '>\n' + children + '\n'
+        + indent + ' </' + kind + '>\n' + indent + '</property>';
+    if (existing) {
+        return { text: source.slice(0, existing.node.start) + stripLeadingIndent(replacement, indent)
+            + source.slice(existing.node.end) };
+    }
+    return insertWidgetProperty(source, widget, replacement, indent);
+}
+
+/**
+ * Write back an `<attribute>` (page title of QTabWidget/QStackedWidget, label of QToolBox).
+ * Same minimal-diff logic as setWidgetProperty, only the tag name differs.
+ */
+export function setWidgetAttribute(
+    source: string,
+    widget: UiWidget,
+    name: string,
+    kind: string,
+    value: string,
+): EditResult {
+    if (isCalendarKind(kind) && !calendarParts(kind, value)) {
+        return { error: localize('Invalid date or time') };
+    }
+    if (!isEditableKind(kind)) {
+        return { error: localize('Unsupported property type {0} ({1})', kind, name) };
+    }
+    if (STRUCTURED_KINDS.has(kind) && structuredValue(kind, value) === undefined) {
+        return { error: localize('Enter a valid <{0}> value', kind) };
+    }
+    const existing = widget.attrs.get(name);
+    if (existing) {
+        const stringEdit = replaceString(source, existing.node.children[0], kind, value);
+        if (stringEdit !== undefined) { return { text: stringEdit }; }
+        const indent = indentOf(source, existing.node.start);
+        const replacement = stripLeadingIndent(
+            renderPropertyXml(name, kind, value, indent, 'attribute'), indent);
+        return {
+            text: source.slice(0, existing.node.start) + replacement
+                + source.slice(existing.node.end),
+        };
+    }
+
+    const children = widget.node.children;
+    const attrs = children.filter((c) => c.tag === 'attribute');
+    const indent = indentOf(source, widget.node.start) + ' ';
+    const replacement = renderPropertyXml(name, kind, value, indent, 'attribute');
+
+    if (attrs.length > 0) {
+        const anchor = attrs[attrs.length - 1];
+        return { text: source.slice(0, anchor.end) + '\n' + replacement + source.slice(anchor.end) };
+    }
+    const firstNonProp = children.find((c) => c.tag !== 'property');
+    if (firstNonProp) {
+        return {
+            text: source.slice(0, firstNonProp.start)
+                + stripLeadingIndent(replacement, indent) + '\n'
+                + source.slice(firstNonProp.start),
+        };
+    }
+    const expanded = expandEmptyElement(source, widget.node, replacement);
+    if (expanded !== undefined) { return { text: expanded }; }
+    const closeIdx = source.lastIndexOf('</widget>', widget.node.end - 1);
+    if (closeIdx >= 0 && closeIdx >= widget.node.start) {
+        return { text: source.slice(0, closeIdx) + replacement + '\n' + source.slice(closeIdx) };
+    }
+    return { error: localize('Could not find an insertion point') };
+}
+
+export interface GeometryEdit {
+    widget: UiWidget;
+    /** "x,y,w,h" */
+    rect: string;
+}
+
+/**
+ * Batch-edit the geometry of several widgets (used by multi-selection align).
+ *
+ * Replace from the end backwards: a replacement only invalidates the offsets *after* it,
+ * so processing in reverse keeps the offsets of the earlier widgets valid and all edits
+ * can be computed at once and handed to a single WorkspaceEdit (one undo step).
+ */
+export function applyGeometryEdits(source: string, edits: GeometryEdit[]): EditResult {
+    const sorted = [...edits].sort((a, b) => {
+        const ao = a.widget.props.get('geometry')?.node.start ?? a.widget.node.start;
+        const bo = b.widget.props.get('geometry')?.node.start ?? b.widget.node.start;
+        return bo - ao;
+    });
+
+    let text = source;
+    for (const e of sorted) {
+        const r = setWidgetProperty(text, e.widget, 'geometry', 'rect', e.rect);
+        if (r.error || r.text === undefined) {
+            return { error: r.error ?? localize('Failed to write geometry') };
+        }
+        text = r.text;
+    }
+    return { text };
+}
+
+export interface PropEdit {
+    widget: UiWidget;
+    prop: string;
+    kind: string;
+    value: string;
+    attribute?: boolean;
+    field?: string;
+    otherValues?: Record<string, string>;
+}
+
+/**
+ * Apply minimal-diff edits to several properties of several widgets at once.
+ *
+ * Replace from the end backwards by anchor offset so earlier offsets stay valid;
+ * the caller puts the result into a single WorkspaceEdit, which is one undo step.
+ */
+export function applyPropEdits(source: string, edits: PropEdit[]): EditResult {
+    const anchor = (e: PropEdit): number =>
+        (e.attribute ? e.widget.attrs : e.widget.props).get(e.prop)?.node.start ?? e.widget.node.start;
+
+    const sorted = [...edits].sort((a, b) => anchor(b) - anchor(a));
+    let text = source;
+    for (const e of sorted) {
+        const r = e.attribute ? setWidgetAttribute(text, e.widget, e.prop, e.kind, e.value)
+            : e.field ? setCompoundField(text, e.widget, e.prop, e.kind, e.field, e.value, e.otherValues ?? {})
+                : setWidgetProperty(text, e.widget, e.prop, e.kind, e.value);
+        if (r.error || r.text === undefined) {
+            return { error: r.error ?? localize('Failed to write property {0}', e.prop) };
+        }
+        text = r.text;
+    }
+    return { text };
+}
+
+export const DEFAULT_DIALOG_BUTTONS = 'QDialogButtonBox::Ok|QDialogButtonBox::Cancel';
+
+/** A child widget of a widget-box template (a page, the scroll-area contents, ...) */
+export type PaletteChild = { cls: string; name: string; attribute?: [string, string] };
+
+/**
+ * Children Qt Designer creates together with the container (widgetbox.xml). A QTabWidget gets
+ * two pages with titles, QStackedWidget/QToolBox two pages, and the scroll area / dock widget
+ * their contents widget - without them there is nothing to drop a child widget into.
+ */
+export function paletteChildren(cls: string): PaletteChild[] {
+    switch (cls) {
+        case 'QTabWidget':
+            return [{ cls: 'QWidget', name: 'tab', attribute: ['title', 'Tab 1'] },
+                { cls: 'QWidget', name: 'tab', attribute: ['title', 'Tab 2'] }];
+        case 'QStackedWidget':
+            return [{ cls: 'QWidget', name: 'page' }, { cls: 'QWidget', name: 'page' }];
+        case 'QToolBox':
+            return [{ cls: 'QWidget', name: 'page', attribute: ['label', 'Page 1'] },
+                { cls: 'QWidget', name: 'page', attribute: ['label', 'Page 2'] }];
+        case 'QScrollArea':
+            return [{ cls: 'QWidget', name: 'scrollAreaWidgetContents' }];
+        case 'QDockWidget':
+            return [{ cls: 'QWidget', name: 'dockWidgetContents' }];
+        default:
+            return [];
+    }
+}
+
+/** One template child; a page title / toolbox label is an `<attribute>`, not a property */
+function childBlock(indent: string, child: PaletteChild): string {
+    const attribute = child.attribute
+        ? `${indent} <attribute name="${child.attribute[0]}">\n`
+            + `${indent}  <string>${escapeXml(child.attribute[1])}</string>\n`
+            + `${indent} </attribute>\n`
+        : '';
+    return `${indent}<widget class="${child.cls}" name="${child.name}">\n`
+        + attribute
+        + `${indent}</widget>`;
+}
+/** Build the XML block of a widget (including geometry); the caller supplies the indent */
+function widgetBlock(indent: string, cls: string, name: string, rect: string,
+    defaults?: [string, string, string][], extraProps?: string, children?: PaletteChild[]): string {
+    const [x, y, w, h] = rect.split(',');
+    // Qt Designer's widgetbox defaults (text, orientation, frameShape, ...) come first.
+    const props = defaults?.length
+        ? defaults.map(([prop, kind, value]) =>
+            renderPropertyXml(prop, kind, value, indent + ' ') + '\n').join('')
+        : cls === 'QSlider'
+            ? renderPropertyXml('orientation', 'enum', 'Qt::Horizontal', indent + ' ') + '\n'
+            : cls === 'QDialogButtonBox'
+                ? renderPropertyXml('standardButtons', 'set', DEFAULT_DIALOG_BUTTONS, indent + ' ') + '\n'
+                : '';
+    return `${indent}<widget class="${cls}" name="${name}">\n`
+        + `${indent} <property name="geometry">\n`
+        + `${indent}  <rect>\n`
+        + `${indent}   <x>${x}</x>\n`
+        + `${indent}   <y>${y}</y>\n`
+        + `${indent}   <width>${w}</width>\n`
+        + `${indent}   <height>${h}</height>\n`
+        + `${indent}  </rect>\n`
+        + `${indent} </property>\n`
+        + props
+        + (extraProps ? extraProps + '\n' : '')
+        + (children?.length ? children.map((child) => childBlock(indent + ' ', child)).join('\n') + '\n' : '')
+        + `${indent}</widget>`;
+}
+
+export type FormClass = 'QMainWindow' | 'QDialog' | 'QWidget';
+
+export function newFormUi(cls: FormClass, name: string, width: number, height: number): string {
+    let widget = widgetBlock(' ', cls, name, ['0', '0', width, height].join(','));
+    if (cls === 'QMainWindow') {
+        const closing = ' </widget>';
+        const central = name === 'centralwidget' ? 'centralWidget' : 'centralwidget';
+        widget = widget.slice(0, -closing.length)
+            + '  <widget class="QWidget" name="' + central + '"/>\n' + closing;
+    }
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<ui version="4.0">\n <class>' + name
+        + '</class>\n' + widget + '\n <resources/>\n <connections/>\n</ui>\n';
+}
+
+export function singleWidgetUi(cls: string, name: string, width: number, height: number,
+    defaults?: [string, string, string][], host = false, extraProps?: string, children?: PaletteChild[]): string {
+    const rect = ['0', '0', width, height].join(',');
+    const inner = widgetBlock(host ? ' ' : '', cls, name, rect, defaults, host ? undefined : extraProps, children);
+    if (!host) {
+        return '<ui version="4.0"><class>PalettePreview</class>' + inner + '</ui>';
+    }
+    // Some classes (QFrame, and Designer's "Line") cannot be the root widget of a loaded form,
+    // so the preview nests them inside a plain container of the same size.
+    return '<ui version="4.0"><class>PalettePreview</class>'
+        + '<widget class="QWidget" name="previewHost">\n'
+        + ' <property name="geometry">\n'
+        + '  <rect>\n'
+        + `   <x>0</x>\n   <y>0</y>\n   <width>${width}</width>\n   <height>${height}</height>\n`
+        + '  </rect>\n'
+        + ' </property>\n'
+        + (extraProps ? extraProps + '\n' : '')
+        + inner + '\n'
+        + '</widget></ui>';
+}
+
+/**
+ * Insert a new widget into a container.
+ *
+ * - container has a `<layout>` -> append an `<item>` (items are required inside a layout)
+ * - no layout -> append after the last child widget (absolutely positioned)
+ * - keep the same indent as its siblings and insert before the closing tag, no blank line
+ */
+export const LAYOUT_CLASSES = ['QHBoxLayout', 'QVBoxLayout', 'QGridLayout', 'QFormLayout'] as const;
+export type LayoutClass = typeof LAYOUT_CLASSES[number];
+
+export function isLayoutClass(cls: string): cls is LayoutClass {
+    return LAYOUT_CLASSES.some((value) => value === cls);
+}
+
+export function isSpacerClass(cls: string): boolean {
+    return cls === 'HorizontalSpacer' || cls === 'VerticalSpacer';
+}
+
+type LayoutItem = { xml: string | ((indent: string) => string); row?: number; column?: number };
+export type GridTrack = { axis: 'row' | 'column'; index: number };
+export const MAX_GRID_TRACKS = 1024;
+export type LayoutPlacement = { row: number; column: number; swap?: XmlNode; insert?: GridTrack } | { before?: XmlNode };
+
+function layoutItemXml(item: LayoutItem, indent: string): string {
+    const position = item.row === undefined ? '' : ' row="' + item.row + '" column="' + item.column + '"';
+    const childIndent = indent + ' ';
+    const xml = typeof item.xml === 'string' ? childIndent + item.xml.trimStart() : item.xml(childIndent);
+    return indent + '<item' + position + '>\n' + xml + '\n' + indent + '</item>';
+}
+
+function layoutBlock(source: string, indent: string, cls: LayoutClass, stem: string, items: LayoutItem[]): string {
+    const names = new Set<string>();
+    const visit = (node: XmlNode | null): void => {
+        if (!node) { return; }
+        if (node.attrs.name) { names.add(node.attrs.name); }
+        node.children.forEach(visit);
+    };
+    visit(parseXml(source));
+    const base = /Layout$/.test(stem) ? stem : stem + 'Layout';
+    let name = base;
+    for (let i = 2; names.has(name); i++) { name = base + '_' + i; }
+    const open = indent + '<layout class="' + cls + '" name="' + escapeXml(name) + '">';
+    return [open, ...items.map((item) => layoutItemXml(item, indent + ' ')), indent + '</layout>'].join('\n');
+}
+
+function layoutContainer(indent: string, name: string, rect: string, layout: string): string {
+    const widget = widgetBlock(indent, 'QWidget', name, rect);
+    return widget.slice(0, widget.lastIndexOf(indent + '</widget>')) + layout + '\n' + indent + '</widget>';
+}
+
+export interface SpacerProperties {
+    orientation: string;
+    sizeType: string;
+    sizeHint: string;
+}
+
+export function defaultSpacerProperties(cls: string): SpacerProperties {
+    const vertical = cls === 'VerticalSpacer';
+    return {
+        orientation: vertical ? 'Qt::Vertical' : 'Qt::Horizontal',
+        sizeType: 'QSizePolicy::Expanding',
+        sizeHint: vertical ? '20,40' : '40,20',
+    };
+}
+
+function spacerBlock(indent: string, name: string, spacer: SpacerProperties): string {
+    return [
+        indent + '<spacer name="' + escapeXml(name) + '">',
+        renderPropertyXml('orientation', 'enum', spacer.orientation, indent + ' '),
+        renderPropertyXml('sizeType', 'enum', spacer.sizeType, indent + ' '),
+        renderPropertyXml('sizeHint', 'size', spacer.sizeHint, indent + ' '),
+        indent + '</spacer>',
+    ].join('\n');
+}
+
+export function insertWidget(
+    source: string,
+    container: UiWidget,
+    cls: string,
+    name: string,
+    rect: string,
+    placement?: LayoutPlacement,
+    spacer?: SpacerProperties,
+    defaults?: [string, string, string][],
+    children?: PaletteChild[],
+): EditResult {
+    if (placement && 'row' in placement && placement.insert) {
+        const layout = container.node.children.find((node) => node.tag === 'layout');
+        if (!layout) { return {}; }
+        const result = insertGridTrack(source, layout, placement.insert);
+        if (result.text === undefined) { return result; }
+        const next = indexUi(parseXml(result.text)).ordered.find((widget) => widget.node.start === container.node.start);
+        return next ? insertWidget(result.text, next, cls, name, rect,
+            { row: placement.row, column: placement.column }, spacer, defaults, children) : {};
+    }
+    const indent = indentOf(source, container.node.start) + ' ';
+    let block;
+    if (isLayoutClass(cls)) {
+        // Designer names the container `<x>LayoutWidget` and the layout itself `<x>Layout`.
+        block = layoutContainer(indent, name, rect,
+            layoutBlock(source, indent + ' ', cls, name.replace(/Widget$/, ''), []));
+    } else if (isSpacerClass(cls)) {
+        const layout = container.node.children.find((node) => node.tag === 'layout');
+        if (!layout || !isLayoutClass(layout.attrs.class)) { return {}; }
+        block = spacerBlock(indent, name, spacer ?? defaultSpacerProperties(cls));
+    } else {
+        block = widgetBlock(indent, cls, name, rect, defaults, undefined, children);
+    }
+    return insertWidgetBlocks(source, container, [block], placement);
+}
+
+export function trailingSpacerItem(layout: XmlNode): XmlNode | undefined {
+    if (layout.attrs.class !== 'QVBoxLayout' && layout.attrs.class !== 'QHBoxLayout') { return; }
+    for (let i = layout.children.length - 1; i >= 0; i--) {
+        const item = layout.children[i];
+        if (item.tag !== 'item') { continue; }
+        return item.children.some((node) => node.tag === 'spacer'
+            && /^qtuiTrailingSpacer(?:_\d+)?$/.test(node.attrs.name)) ? item : undefined;
+    }
+    return undefined;
+}
+
+export function packBoxLayout(source: string, owner: UiWidget, layout: XmlNode, spacerName: string): EditResult {
+    const indent = indentOf(source, layout.start) + '  ';
+    const direction = layout.attrs.class === 'QVBoxLayout' ? 'Qt::Vertical' : 'Qt::Horizontal';
+    const spacer = [
+        indent + '<spacer name="' + spacerName + '">',
+        renderPropertyXml('orientation', 'enum', direction, indent + ' '),
+        renderPropertyXml('sizeType', 'enum', 'QSizePolicy::Expanding', indent + ' '),
+        renderPropertyXml('sizeHint', 'size', '0,0', indent + ' '),
+        indent + '</spacer>',
+    ].join('\n');
+    return insertWidgetBlocks(source, owner, [spacer]);
+}
+
+function insertWidgetBlocks(
+    source: string, container: UiWidget, blocks: string[], placement?: LayoutPlacement,
+): EditResult {
+    const layout = container.node.children.find((child) => child.tag === 'layout');
+    if (!layout) { return insertChildXml(source, container.node, blocks.join('\n')); }
+    const indent = indentOf(source, layout.start) + ' ';
+    const grid = ['QGridLayout', 'QFormLayout'].includes(layout.attrs.class);
+    const row = layout.children.filter((child) => child.tag === 'item').reduce((next, item) =>
+        Math.max(next, (Number(item.attrs.row) || 0) + (Number(item.attrs.rowspan) || 1)), 0);
+    const cell = placement && 'row' in placement ? placement : undefined;
+    const before = (placement && !('row' in placement) ? placement.before : undefined)
+        ?? (!grid ? trailingSpacerItem(layout) : undefined);
+    const items = blocks.map((xml, i) => layoutItemXml({
+        xml, ...(grid ? { row: (cell?.row ?? row) + i, column: cell?.column ?? (layout.attrs.class === 'QFormLayout' ? 1 : 0) } : {}),
+    }, indent));
+    const inserted = insertChildXml(source, layout, items.join('\n'), before?.start);
+    if (inserted.text === undefined || grid || layout.attrs.stretch === undefined) { return inserted; }
+    const prior = layout.children.filter((child) => child.tag === 'item');
+    const stretch = layoutStretches(layout, prior.length);
+    stretch.splice(before === undefined ? prior.length : prior.indexOf(before),
+        0, ...blocks.map(() => '0'));
+    return { text: setXmlNodeAttribute(inserted.text, layout, 'stretch', stretch.join(',')) };
+}
+
+function xmlOpeningWithAttribute(opening: string, name: string, value: string): string {
+    const attribute = new RegExp('(\\s' + name + '\\s*=\\s*)(["\'])(.*?)\\2');
+    const escaped = escapeXml(value).replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+    return attribute.test(opening)
+        ? opening.replace(attribute, (_, prefix, quote) => prefix + quote + escaped + quote)
+        : opening.replace(/(\s*\/?>)$/, (_, end) => ' ' + name + '="' + escaped + '"' + end);
+}
+
+export function setXmlNodeAttribute(source: string, node: XmlNode, name: string, value: string): string {
+    const opening = xmlOpeningWithAttribute(source.slice(node.start, node.openEnd), name, value);
+    return source.slice(0, node.start) + opening + source.slice(node.openEnd);
+}
+
+export function removeXmlNodeAttribute(source: string, node: XmlNode, name: string): string {
+    const attribute = new RegExp('\\s+' + name + '\\s*=\\s*(["\'])(.*?)\\1');
+    const opening = source.slice(node.start, node.openEnd).replace(attribute, '');
+    return source.slice(0, node.start) + opening + source.slice(node.openEnd);
+}
+
+function layoutStretches(layout: XmlNode, count: number): string[] {
+    const values = (layout.attrs.stretch ?? '').split(',');
+    return Array.from({ length: count }, (_, i) => values[i]?.trim() || '0');
+}
+
+function lineRange(source: string, node: XmlNode): { start: number; end: number } {
+    const first = source.lastIndexOf('\n', node.start - 1) + 1;
+    const start = source.slice(first, node.start).trim() ? node.start : first;
+    const eol = /^[ \t]*(?:\r?\n)/.exec(source.slice(node.end));
+    return { start, end: node.end + (eol?.[0].length ?? 0) };
+}
+
+function rewriteRanges(source: string, ranges: Array<{ start: number; end: number; replacement?: string }>): string {
+    let cursor = 0;
+    const parts: string[] = [];
+    for (const { start, end, replacement } of ranges.sort((a, b) => a.start - b.start || b.end - a.end)) {
+        if (end <= cursor) { continue; }
+        if (start > cursor) { parts.push(source.slice(cursor, start)); }
+        if (replacement !== undefined) { parts.push(replacement); }
+        cursor = end;
+    }
+    parts.push(source.slice(cursor));
+    return parts.join('');
+}
+
+export function layoutCell(item: XmlNode) {
+    return {
+        row: Number(item.attrs.row) || 0, column: Number(item.attrs.column) || 0,
+        rows: Math.max(1, Number(item.attrs.rowspan) || 1), columns: Math.max(1, Number(item.attrs.colspan) || 1),
+    };
+}
+
+function gridTrackValues(layout: XmlNode, prop: string): string[] {
+    return layout.attrs[prop]?.trim() ? layout.attrs[prop].split(',') : [];
+}
+
+export function gridDimensions(layout: XmlNode) {
+    let rows = Math.max(1, gridTrackValues(layout, 'rowstretch').length, gridTrackValues(layout, 'rowminimumheight').length);
+    let columns = Math.max(1, gridTrackValues(layout, 'columnstretch').length, gridTrackValues(layout, 'columnminimumwidth').length);
+    for (const item of layout.children) {
+        if (item.tag !== 'item') { continue; }
+        const cell = layoutCell(item);
+        rows = Math.max(rows, cell.row + cell.rows);
+        columns = Math.max(columns, cell.column + cell.columns);
+    }
+    return { rows, columns };
+}
+
+export function shiftedGridCell(cell: ReturnType<typeof layoutCell>, track: GridTrack) {
+    const axis = track.axis;
+    const extent = axis === 'row' ? 'rows' : 'columns';
+    if (cell[axis] >= track.index) { return { ...cell, [axis]: cell[axis] + 1 }; }
+    if (cell[axis] + cell[extent] > track.index) { return { ...cell, [extent]: cell[extent] + 1 }; }
+    return cell;
+}
+
+export function insertGridTrack(
+    source: string, layout: XmlNode, track: GridTrack, minimum = 0, movingItem?: XmlNode,
+): EditResult {
+    if (layout.attrs.class !== 'QGridLayout') { return {}; }
+    const row = track.axis === 'row';
+    const count = gridDimensions(layout)[row ? 'rows' : 'columns'];
+    if (!Number.isInteger(track.index) || track.index < 0 || track.index > count || count >= MAX_GRID_TRACKS) { return {}; }
+    const extent = row ? 'rows' : 'columns';
+    const span = row ? 'rowspan' : 'colspan';
+    const changes: Array<{ start: number; end: number; replacement: string }> = [];
+    let opening = source.slice(layout.start, layout.openEnd);
+    const minProp = row ? 'rowminimumheight' : 'columnminimumwidth';
+    for (const prop of [minProp, row ? 'rowstretch' : 'columnstretch']) {
+        const values = gridTrackValues(layout, prop);
+        const inserted = prop === minProp ? minimum : 0;
+        if (prop !== minProp && track.index >= values.length) { continue; }
+        while (values.length < track.index) { values.push('0'); }
+        values.splice(track.index, 0, String(inserted));
+        if (prop === minProp) {
+            while (values.length < count + 1) { values.push('0'); }
+        }
+        opening = xmlOpeningWithAttribute(opening, prop, values.join(','));
+    }
+    changes.push({ start: layout.start, end: layout.openEnd, replacement: opening });
+    for (const item of layout.children) {
+        if (item.tag !== 'item' || item === movingItem) { continue; }
+        const before = layoutCell(item);
+        const after = shiftedGridCell(before, track);
+        if (before === after) { continue; }
+        const moved = before[track.axis] !== after[track.axis];
+        changes.push({
+            start: item.start, end: item.openEnd,
+            replacement: xmlOpeningWithAttribute(source.slice(item.start, item.openEnd),
+                moved ? track.axis : span, String(moved ? after[track.axis] : after[extent])),
+        });
+    }
+    return { text: rewriteRanges(source, changes) };
+}
+
+function withoutNodes(source: string, nodes: XmlNode[]): string {
+    return rewriteRanges(source, nodes.map((node) => lineRange(source, node)));
+}
+
+export type LayoutWidget = { x: number; y: number; w: number; h: number } & (
+    { widget: UiWidget } | { spacer: SpacerProperties & { name: string } }
+);
+
+function layoutRows(widgets: LayoutWidget[]): LayoutWidget[][] {
+    const rows: LayoutWidget[][] = [];
+    for (const w of widgets.slice().sort((a, b) => a.y - b.y || a.x - b.x)) {
+        const last = rows[rows.length - 1];
+        const anchor = last?.[0];
+        if (anchor && Math.abs(w.y + w.h / 2 - anchor.y - anchor.h / 2) < Math.min(w.h, anchor.h) / 2) {
+            last.push(w);
+        } else {
+            rows.push([w]);
+        }
+    }
+    return rows.map((line) => line.sort((a, b) => a.x - b.x));
+}
+
+export function applyWidgetLayout(
+    source: string, owner: UiWidget, cls: LayoutClass, widgets: LayoutWidget[], wrapper?: { name: string; rect: string },
+): EditResult {
+    if (owner.node.children.some((node) => node.tag === 'layout')
+        || widgets.some((entry) => 'widget' in entry && (entry.widget.parent !== owner.node || entry.widget.inLayout))) { return {}; }
+    const xmlOf = (entry: LayoutWidget): LayoutItem['xml'] => 'spacer' in entry
+        ? (indent) => spacerBlock(indent, entry.spacer.name, entry.spacer)
+        : source.slice(entry.widget.node.start, entry.widget.node.end);
+    const items: LayoutItem[] = [];
+    if (cls === 'QHBoxLayout' || cls === 'QVBoxLayout') {
+        const ordered = widgets.slice().sort((a, b) => cls === 'QHBoxLayout'
+            ? a.x - b.x || a.y - b.y : a.y - b.y || a.x - b.x);
+        items.push(...ordered.map((entry) => ({ xml: xmlOf(entry) })));
+    } else {
+        const rows = layoutRows(widgets);
+        let row = 0;
+        for (const line of rows) {
+            if (cls === 'QFormLayout') {
+                line.forEach((entry, column) => items.push({
+                    xml: xmlOf(entry), row: row + Math.floor(column / 2),
+                    column: line.length === 1 && (!('widget' in entry) || entry.widget.cls !== 'QLabel') ? 1 : column % 2,
+                }));
+                row += Math.ceil(line.length / 2);
+            } else {
+                line.forEach((entry, column) => items.push({ xml: xmlOf(entry), row, column }));
+                row++;
+            }
+        }
+    }
+
+    const realWidgets = widgets.flatMap((entry) => 'widget' in entry ? [entry.widget] : []);
+    const selected = new Set(realWidgets.map((widget) => widget.name));
+    const removed = realWidgets.map((widget) => widget.node);
+    if (wrapper) {
+        removed.push(...owner.node.children.filter((node) => node.tag === 'zorder' && selected.has(node.text.trim())));
+    }
+    const text = withoutNodes(source, removed);
+    const parent = indexUi(parseXml(text)).ordered.find((widget) => widget.node.start === owner.node.start);
+    if (!parent) { return {}; }
+    const indent = indentOf(text, parent.node.start) + ' ';
+    const layout = layoutBlock(source, wrapper ? indent + ' ' : indent, cls, wrapper?.name ?? owner.name, items);
+    const block = wrapper ? layoutContainer(indent, wrapper.name, wrapper.rect, layout) : layout;
+    return insertChildXml(text, parent.node, block);
+}
+
+/** Detach flat widget layouts. The generated packing spacer can be discarded. */
+export function detachableLayout(owner: UiWidget): XmlNode | undefined {
+    const layout = owner.node.children.find((node) => node.tag === 'layout');
+    if (!layout || !isLayoutClass(layout.attrs.class)) { return undefined; }
+    const trailing = trailingSpacerItem(layout);
+    return layout.children.every((node) => node === trailing || node.tag === 'property' || node.tag === 'attribute'
+        || (node.tag === 'item' && node.children.length === 1 && ['widget', 'spacer'].includes(node.children[0].tag)))
+        ? layout : undefined;
+}
+
+export function detachWidgetLayout(
+    source: string, owner: UiWidget, layout: XmlNode, geometries: Map<XmlNode, string>,
+): EditResult {
+    const trailing = trailingSpacerItem(layout);
+    const widgets = layout.children.filter((node) => node.tag === 'item' && node !== trailing
+        && node.children[0]?.tag === 'widget').map((node) => node.children[0]);
+    const edited: string[] = [];
+    const indent = indentOf(source, owner.node.start) + ' ';
+    for (const node of widgets) {
+        const rect = geometries.get(node);
+        if (!rect) { return {}; }
+        const fragment = '<ui>' + source.slice(node.start, node.end) + '</ui>';
+        const widget = indexUi(parseXml(fragment)).ordered[0];
+        if (!widget) { return {}; }
+        const result = setWidgetProperty(fragment, widget, 'geometry', 'rect', rect);
+        if (result.text === undefined) { return result; }
+        edited.push(indent + result.text.slice(4, -5));
+    }
+    const { start, end } = lineRange(source, layout);
+    const replacement = edited.length ? edited.join('\n') + '\n' : '';
+    return { text: source.slice(0, start) + replacement + source.slice(end) };
+}
+
+/** Move items owned by this layout while preserving their individual XML attributes. */
+export function moveLayoutItems(
+    source: string, layout: XmlNode, widgets: UiWidget[], placement: LayoutPlacement,
+): EditResult {
+    const all = layout.children.filter((node) => node.tag === 'item');
+    const moving = new Set(widgets.map((widget) => widget.layoutItem));
+    const kept = all.filter((item) => !moving.has(item));
+    if (all.length - kept.length !== widgets.length) { return {}; }
+    const selected = all.filter((item) => moving.has(item));
+    const grid = ['QGridLayout', 'QFormLayout'].includes(layout.attrs.class);
+    if (grid && 'row' in placement && selected.length === 1) {
+        const item = selected[0];
+        if (Number(item.attrs.row ?? 0) === placement.row && Number(item.attrs.column ?? 0) === placement.column) {
+            return { text: source };
+        }
+        const targets = [{ node: item, row: placement.row, column: placement.column }];
+        if (placement.swap) {
+            targets.push({
+                node: placement.swap, row: Number(item.attrs.row ?? 0), column: Number(item.attrs.column ?? 0),
+            });
+        }
+        let text = source;
+        for (const { node, row, column } of targets.sort((a, b) => b.node.start - a.node.start)) {
+            const updated = setXmlNodeAttribute(text, node, 'column', String(column));
+            text = setXmlNodeAttribute(updated, { ...node, openEnd: node.openEnd + updated.length - text.length },
+                'row', String(row));
+        }
+        return { text };
+    }
+    if (grid || 'row' in placement) { return {}; }
+    const index = placement.before ? kept.indexOf(placement.before) : -1;
+    if (index < 0 && placement.before) { return {}; }
+    kept.splice(index < 0 ? kept.length : index, 0, ...selected);
+    if (all.every((item, i) => item === kept[i])) { return { text: source }; }
+    let text = source;
+    for (let i = all.length - 1; i >= 0; i--) {
+        if (all[i] !== kept[i]) {
+            text = text.slice(0, all[i].start) + source.slice(kept[i].start, kept[i].end) + text.slice(all[i].end);
+        }
+    }
+    if (layout.attrs.stretch !== undefined) {
+        const values = new Map(all.map((item, i) => [item, i]));
+        const stretch = layoutStretches(layout, all.length);
+        text = setXmlNodeAttribute(text, layout, 'stretch', kept.map((item) => stretch[values.get(item)!]).join(','));
+    }
+    return { text };
+}
+
+/** Move existing widget XML as a unit; tab order, connections and resource references stay intact. */
+export function reparentWidgets(
+    source: string, target: UiWidget, moves: Array<{ widget: UiWidget; rect: string }>, placement?: LayoutPlacement,
+): EditResult {
+    const layout = target.node.children.find((child) => child.tag === 'layout');
+    if (layout && placement && 'row' in placement && placement.insert) {
+        const moving = moves.find(({ widget }) => widget.layout === layout)?.widget.layoutItem;
+        const changed = insertGridTrack(source, layout, placement.insert, 0, moving);
+        if (changed.text === undefined) { return changed; }
+        const next = indexUi(parseXml(changed.text));
+        const parent = next.widgets.get(target.name)?.[0];
+        const remapped = moves.flatMap(({ widget, rect }) => {
+            const entry = (widget.node.tag === 'spacer' ? next.spacers : next.widgets).get(widget.name)?.[0];
+            return entry ? [{ widget: entry, rect }] : [];
+        });
+        return parent && remapped.length === moves.length
+            ? reparentWidgets(changed.text, parent, remapped, { row: placement.row, column: placement.column })
+            : {};
+    }
+    if (layout && placement && moves.every(({ widget }) => widget.layout === layout)) {
+        return moveLayoutItems(source, layout, moves.map(({ widget }) => widget), placement);
+    }
+    const switched = moves.filter(({ widget }) => widget.parent !== target.node || (!!layout && widget.layout !== layout));
+    if (!switched.length || switched.some(({ widget }) => !widget.parent || (widget.inLayout && !widget.layoutItem)
+        || (target.node.start >= widget.node.start && target.node.end <= widget.node.end)
+        || moves.some((other) => other.widget !== widget && other.widget.node.start > widget.node.start
+            && other.widget.node.end <= widget.node.end))) { return {}; }
+    // Mixed selections already partly inside the destination use their original layout order.
+    if (placement && layout && switched.length !== moves.length) { return {}; }
+    const moved = new Set(switched.map(({ widget }) => widget.node));
+    const removed = new Set(switched.map(({ widget }) => widget.layoutItem ?? widget.node));
+    for (const { widget } of switched) {
+        for (const node of widget.parent!.children) {
+            if (node.tag === 'zorder' && node.text.trim() === widget.name) { removed.add(node); }
+        }
+    }
+    let text = withoutNodes(source, [...removed]);
+    const parse = (value: string) => indexUi(parseXml(value));
+    const boxLayouts = new Set(switched.map(({ widget }) => widget.layout).filter((node): node is XmlNode =>
+        !!node && ['QHBoxLayout', 'QVBoxLayout'].includes(node.attrs.class) && node.attrs.stretch !== undefined));
+    for (const original of [...boxLayouts].sort((a, b) => b.start - a.start)) {
+        // The opening tag survives removal. Removed siblings before it may shift its offset.
+        const preceding = [...removed].map((node) => lineRange(source, node))
+            .filter((range) => range.end <= original.start);
+        if ([...removed].some((node) => node.start <= original.start && node.end >= original.end)) { continue; }
+        const offset = preceding.reduce((sum, range) => sum + range.end - range.start, 0);
+        const items = original.children.filter((child) => child.tag === 'item');
+        const stretch = layoutStretches(original, items.length).filter((_, i) => !removed.has(items[i]));
+        text = setXmlNodeAttribute(text, { ...original, start: original.start - offset, openEnd: original.openEnd - offset },
+            'stretch', stretch.join(','));
+    }
+    const next = parse(text).widgets.get(target.name)?.[0];
+    if (!next) { return {}; }
+    const indent = indentOf(text, next.node.start) + ' ';
+    const blocks: string[] = [];
+    for (const { widget, rect } of switched) {
+        if (widget.node.tag === 'spacer') {
+            if (!layout || !isLayoutClass(layout.attrs.class)) { return {}; }
+            blocks.push(indent + source.slice(widget.node.start, widget.node.end));
+            continue;
+        }
+        const fragment = '<ui>' + source.slice(widget.node.start, widget.node.end) + '</ui>';
+        const entry = parse(fragment).ordered[0];
+        if (!entry) { return {}; }
+        const updated = setWidgetProperty(fragment, entry, 'geometry', 'rect', rect);
+        if (updated.text === undefined) { return updated; }
+        blocks.push(indent + updated.text.slice(4, -5));
+    }
+    const nextLayout = next.node.children.find((child) => child.tag === 'layout');
+    const before = placement && !('row' in placement) ? placement.before : undefined;
+    const mapped = before && nextLayout
+        ? { before: nextLayout.children.filter((child) => child.tag === 'item')[
+            layout!.children.filter((child) => child.tag === 'item').indexOf(before)] }
+        : placement;
+    const inserted = insertWidgetBlocks(text, next, blocks, mapped);
+    if (inserted.text === undefined) { return inserted; }
+    text = inserted.text;
+    if (next.node.children.some((node) => node.tag === 'zorder')) {
+        const container = parse(text).widgets.get(target.name)?.[0];
+        if (!container) { return {}; }
+        const tags = switched.map(({ widget }) => indent + '<zorder>' + escapeXml(widget.name) + '</zorder>');
+        const raised = insertChildXml(text, container.node, tags.join('\n'));
+        if (raised.text === undefined) { return raised; }
+        text = raised.text;
+    }
+    const stayed = moves.filter(({ widget }) => !moved.has(widget.node) && !widget.inLayout);
+    if (!stayed.length) { return { text }; }
+    const updatedIndex = parse(text);
+    const edits = stayed.map(({ widget, rect }) => ({ widget: updatedIndex.widgets.get(widget.name)?.[0], rect }));
+    if (edits.some((edit) => !edit.widget)) { return {}; }
+    return applyGeometryEdits(text, edits.map((edit) => ({ widget: edit.widget!, rect: edit.rect })));
+}
+
+export function changeStackingOrder(
+    source: string, parent: UiWidget, names: string[], selection: Set<string>, front: boolean,
+): EditResult {
+    const selected = names.filter((name) => selection.has(name));
+    const rest = names.filter((name) => !selection.has(name));
+    if (!selected.length || !rest.length) { return { text: source }; }
+    const order = front ? rest.concat(selected) : selected.concat(rest);
+    if (order.every((name, i) => name === names[i])) { return { text: source }; }
+
+    const prior = parent.node.children.filter((child) => child.tag === 'zorder');
+    const next = withoutNodes(source, prior);
+    const owner = indexUi(parseXml(next)).ordered.find((widget) => widget.node.start === parent.node.start);
+    if (!owner) { return {}; }
+    const indent = indentOf(next, owner.node.start) + ' ';
+    const tags = order.map((name) => indent + '<zorder>' + escapeXml(name) + '</zorder>');
+    return insertChildXml(next, owner.node, tags.join('\n'));
+}
+
+/** Page containers own their pages directly, even when a page has a layout of its own. */
+export function insertPage(
+    source: string, container: UiWidget, name: string, at: number,
+    caption?: { attribute: 'title' | 'label'; text: string },
+): EditResult {
+    const indent = indentOf(source, container.node.start) + ' ';
+    const open = indent + '<widget class="QWidget" name="' + escapeXml(name) + '"';
+    const page = caption
+        ? open + '>\n' + indent + ' <attribute name="' + caption.attribute + '">\n'
+            + indent + '  <string>' + escapeXml(caption.text) + '</string>\n'
+            + indent + ' </attribute>\n' + indent + '</widget>'
+        : open + '/>';
+    const before = container.node.children.filter((child) => child.tag === 'widget')[at];
+    return insertChildXml(source, container.node, page, before?.start);
+}
+
+export function swapPages(source: string, first: XmlNode, second: XmlNode): EditResult {
+    return { text: rewriteRanges(source, [
+        { start: first.start, end: first.end, replacement: source.slice(second.start, second.end) },
+        { start: second.start, end: second.end, replacement: source.slice(first.start, first.end) },
+    ]) };
+}
+
+function insertChildXml(source: string, target: XmlNode, item: string, at?: number): EditResult {
+    const expanded = expandEmptyElement(source, target, item);
+    if (expanded !== undefined) { return { text: expanded }; }
+    const closing = '</' + target.tag + '>';
+    const anchor = at ?? source.lastIndexOf(closing, target.end - 1);
+    if (anchor < target.openEnd) {
+        return { error: localize('Could not find the closing tag {0} of the container', closing) };
+    }
+
+    const lineStart = source.lastIndexOf('\n', anchor - 1) + 1;
+    if (!source.slice(lineStart, anchor).trim()) {
+        return { text: source.slice(0, lineStart) + item + '\n' + source.slice(lineStart) };
+    }
+    const indent = indentOf(source, target.start) + (at === undefined ? '' : ' ');
+    return { text: source.slice(0, anchor) + '\n' + item + '\n' + indent + source.slice(anchor) };
+}
+
+/** Rename an object and update the Designer references in the same .ui file. */
+export function renameWidget(source: string, widget: UiWidget, rawName: string, root = parseXml(source)): EditResult {
+    const name = rawName.trim();
+    if (!name || /[\u0000-\u001f]/.test(name)) {
+        return { error: localize('Enter a valid object name') };
+    }
+    if (!root || widget.node.tag !== 'widget' || !widget.name) { return {}; }
+    if (name === widget.name) { return { text: source }; }
+
+    const ranges: Array<{ start: number; end: number; replacement?: string }> = [];
+    const replaceAttribute = (node: XmlNode) => ranges.push({
+        start: node.start, end: node.openEnd,
+        replacement: xmlOpeningWithAttribute(source.slice(node.start, node.openEnd), 'name', name),
+    });
+    const replaceReference = (node: XmlNode) => {
+        const end = source.lastIndexOf('</', node.end - 1);
+        if (end < node.openEnd) { return; }
+        const raw = source.slice(node.openEnd, end);
+        const leading = raw.match(/^\s*/)?.[0] ?? '';
+        const trailing = raw.match(/\s*$/)?.[0] ?? '';
+        ranges.push({ start: node.openEnd, end, replacement: leading + escapeXml(name) + trailing });
+    };
+    let conflict = false;
+    let found = false;
+    const visit = (node: XmlNode, parent?: XmlNode) => {
+        if (node === widget.node) {
+            found = true;
+            replaceAttribute(node);
+        } else if (['widget', 'layout', 'spacer', 'action', 'actiongroup', 'buttongroup'].includes(node.tag)
+            && (node.attrs.name === name || node.attrs.name === widget.name)) {
+            conflict = true;
+        }
+        if (parent === widget.node && node.tag === 'property' && node.attrs.name === 'objectName') {
+            ranges.push(lineRange(source, node));
+            return;
+        }
+        if (node.text.trim() === widget.name &&
+            (node.tag === 'zorder' || node.tag === 'tabstop'
+                || (parent?.tag === 'connection' && ['sender', 'receiver'].includes(node.tag))
+                || (node.tag === 'cstring' && parent?.tag === 'property' && parent.attrs.name === 'buddy'))) {
+            replaceReference(node);
+        }
+        if (node.tag === 'addaction' && node.attrs.name === widget.name) { replaceAttribute(node); }
+        node.children.forEach((child) => visit(child, node));
+    };
+    visit(root);
+    if (conflict) { return { error: localize('Object names must be unique in the form') }; }
+    return found ? { text: rewriteRanges(source, ranges) } : {};
+}
+
+/** Remove selected objects and their references using offsets from one XML snapshot. */
+export function removeWidgets(source: string, widgets: UiWidget[], root = parseXml(source)): EditResult {
+    if (!root || !widgets.length) { return {}; }
+    const selected = new Set(widgets.map((widget) => widget.layoutItem ?? widget.node));
+    const removedNames = new Set<string>();
+    const keptNames = new Set<string>();
+    const survivors: XmlNode[] = [];
+    const cuts: XmlNode[] = [];
+    const collect = (node: XmlNode, ancestorRemoved: boolean) => {
+        const removed = ancestorRemoved || selected.has(node);
+        if (!ancestorRemoved && removed) { cuts.push(node); }
+        if (!removed) { survivors.push(node); }
+        if (['widget', 'action', 'actiongroup', 'buttongroup'].includes(node.tag) && node.attrs.name) {
+            (removed ? removedNames : keptNames).add(node.attrs.name);
+        }
+        for (const child of node.children) { collect(child, removed); }
+    };
+    collect(root, false);
+    if (!cuts.length) { return {}; }
+
+    const gone = (name: string) => removedNames.has(name) && !keptNames.has(name);
+    const ranges: Array<{ start: number; end: number; replacement?: string }> = cuts.map((node) => lineRange(source, node));
+    for (const node of survivors) {
+        if (((node.tag === 'zorder' || node.tag === 'tabstop') && gone(node.text.trim()))
+            || (node.tag === 'connection' && (gone(childText(node, 'sender')) || gone(childText(node, 'receiver'))))
+            || (node.tag === 'property' && node.attrs.name === 'buddy' && gone(childText(node, 'cstring')))
+            || (node.tag === 'addaction' && gone(node.attrs.name))) {
+            ranges.push(lineRange(source, node));
+        }
+        if (node.tag === 'layout' && node.attrs.stretch !== undefined
+            && ['QHBoxLayout', 'QVBoxLayout'].includes(node.attrs.class)) {
+            const items = node.children.filter((child) => child.tag === 'item');
+            if (items.some((item) => selected.has(item))) {
+                const stretch = layoutStretches(node, items.length).filter((_, i) => !selected.has(items[i]));
+                ranges.push({
+                    start: node.start, end: node.openEnd,
+                    replacement: xmlOpeningWithAttribute(source.slice(node.start, node.openEnd), 'stretch', stretch.join(',')),
+                });
+            }
+        }
+    }
+    return { text: rewriteRanges(source, ranges) };
+}
+
+export function removeWidget(source: string, widget: UiWidget): EditResult {
+    // Callers may supply an index created separately from the XML tree.
+    const root = parseXml(source);
+    const index = indexUi(root);
+    const indexed = widget.node.tag === 'spacer' ? index.spacers : index.widgets;
+    const victim = indexed.get(widget.name)?.find((entry) => entry.node.start === widget.node.start);
+    return victim ? removeWidgets(source, [victim], root) : {};
+}
+
+// ---------------------------------------------------------------- items (<item>)
+
+/**
+ * Items of list widgets. In the .ui file QComboBox / QListWidget keep them as `<item>`
+ * children of the widget:
+ *     <widget class="ComboBox" name="cbb_">
+ *      <property name="geometry">…</property>
+ *      <item>
+ *       <property name="text">
+ *        <string>Continuous</string>
+ *       </property>
+ *      </item>
+ *     </widget>
+ *
+ * These items hang directly off `<widget>` (not inside a `<layout>`), so node order is fine.
+ * An item may carry an icon and other properties, so every change is a **minimal replace**.
+ */
+export interface UiItem {
+    index: number;
+    text: string;
+    node: XmlNode;
+}
+
+/** The node behind `<property name="text">` of an `<item>` (a string or similar) */
+function itemTextNode(item: XmlNode): XmlNode | undefined {
+    const prop = item.children.find((c) => c.tag === 'property'
+        && c.attrs.name === 'text');
+    return prop ? prop.children[0] : undefined;
+}
+
+function itemTextFields(item: XmlNode): XmlNode[] {
+    return item.children.filter((node) => node.tag === 'property' && node.attrs.name === 'text'
+        && node.children[0]?.tag === 'string').map((node) => node.children[0]);
+}
+
+const ITEM_EDITOR_LIMIT = 64;
+
+export function itemMatrix(widget: UiWidget, cls: string) {
+    if (cls !== 'QTreeWidget' && cls !== 'QTableWidget') { return undefined; }
+    const tree = cls === 'QTreeWidget';
+    const children = (node: XmlNode, tag: string) => node.children.filter((child) => child.tag === tag);
+    const columns = children(widget.node, 'column');
+    const headers = children(widget.node, 'row');
+    const items = children(widget.node, 'item');
+    const count = (tag: string, nodes: XmlNode[], fallback: number) => nodes.length
+        || Math.max(0, Number(widget.props.get(tag + 'Count')?.value ?? fallback) || 0);
+    const width = count('column', columns, tree ? 1 : 0);
+    const height = tree ? 0 : count('row', headers, 0);
+    const indexes = (length: number) => Array.from({ length: Math.min(length, ITEM_EDITOR_LIMIT) }, (_, i) => i);
+    const cellByKey = new Map(items.map((node) => [node.attrs.row + ':' + node.attrs.column, node]));
+    const textOf = (node?: XmlNode) => node ? itemTextNode(node)?.text ?? '' : '';
+    const treeRows: { path: number[]; cells: string[] }[] = [];
+    let cropped = width > ITEM_EDITOR_LIMIT || height > ITEM_EDITOR_LIMIT;
+    const visit = (node: XmlNode, path: number[]) => {
+        if (treeRows.length >= ITEM_EDITOR_LIMIT) { cropped = true; return; }
+        const fields = itemTextFields(node);
+        treeRows.push({ path, cells: indexes(width).map((i) => fields[i]?.text ?? '') });
+        const nested = children(node, 'item');
+        for (let i = 0; i < nested.length && treeRows.length <= ITEM_EDITOR_LIMIT; i++) {
+            visit(nested[i], [...path, i]);
+            if (treeRows.length >= ITEM_EDITOR_LIMIT && i + 1 < nested.length) { cropped = true; break; }
+        }
+    };
+    if (tree) {
+        for (let i = 0; i < items.length; i++) {
+            if (treeRows.length >= ITEM_EDITOR_LIMIT) { cropped = true; break; }
+            visit(items[i], [i]);
+        }
+    }
+    return {
+        tree, width, height, cropped,
+        columns: indexes(width).map((i) => textOf(columns[i])),
+        headers: indexes(height).map((i) => textOf(headers[i])),
+        rows: tree ? treeRows : indexes(height).map((row) => ({
+            path: [row], cells: indexes(width).map((col) => textOf(cellByKey.get(row + ':' + col))),
+        })),
+    };
+}
+
+export function editItemMatrix(source: string, widget: UiWidget, cls: string,
+    action: string, path: number[], column: number, value: string): EditResult {
+    const matrix = itemMatrix(widget, cls);
+    if (!matrix || !Array.isArray(path) || path.length > ITEM_EDITOR_LIMIT
+        || path.some((n) => !Number.isInteger(n) || n < 0)) { return {}; }
+    const childNodes = (node: XmlNode, tag: string) => node.children.filter((child) => child.tag === tag);
+    const root = widget.node;
+    const textProperty = (value: string) => '<property name="text"><string>' + escapeXml(value) + '</string></property>';
+    const append = (node: XmlNode, block: string, before?: XmlNode): EditResult => {
+        if (before) { return { text: source.slice(0, before.start) + block + '\n' + source.slice(before.start) }; }
+        const expanded = expandEmptyElement(source, node, block);
+        if (expanded !== undefined) { return { text: expanded }; }
+        const close = source.lastIndexOf('</' + node.tag, node.end - 1);
+        return close >= node.openEnd ? { text: source.slice(0, close) + block + '\n' + source.slice(close) } : {};
+    };
+    const setText = (node: XmlNode) => {
+        const field = itemTextNode(node);
+        return field ? { text: replaceNodeText(source, field, value) } : append(node, textProperty(value));
+    };
+    const row = path[0];
+    const columnIndex = Number.isInteger(column) && column >= 0 && column < matrix.width;
+    const rowIndex = Number.isInteger(row) && row >= 0 && row < matrix.height;
+    if (action === 'columnTitle' || action === 'rowTitle') {
+        const isColumn = action === 'columnTitle';
+        const tag = isColumn ? 'column' : 'row';
+        const n = isColumn ? column : row;
+        if (isColumn ? !columnIndex : !rowIndex) { return {}; }
+        const existing = childNodes(root, tag)[n];
+        if (existing) { return setText(existing); }
+        if ((isColumn ? matrix.width : matrix.height) > ITEM_EDITOR_LIMIT) { return {}; }
+        const entries = Array.from({ length: isColumn ? matrix.width : matrix.height }, (_, i) => i === n
+            ? '<' + tag + '>' + textProperty(value) + '</' + tag + '>' : '<' + tag + '/>');
+        return append(root, entries.join('\n'), root.children.find((node) => node.tag === 'item'));
+    }
+    let treeItem: XmlNode | undefined = root;
+    if (matrix.tree) {
+        for (const i of path) { treeItem = treeItem && childNodes(treeItem, 'item')[i]; }
+        if (!treeItem) { return {}; }
+        if (action === 'removeNode' && treeItem !== root) { return { text: withoutNodes(source, [treeItem]) }; }
+        if (action === 'addNode' && !matrix.cropped && matrix.rows.length < ITEM_EDITOR_LIMIT) {
+            return append(treeItem, '<item>' + textProperty(value) + '</item>');
+        }
+    }
+    if (action === 'cell' && columnIndex) {
+        if (!matrix.tree && rowIndex) {
+            const existing = childNodes(root, 'item').find((node) =>
+                Number(node.attrs.row) === row && Number(node.attrs.column) === column);
+            return existing ? setText(existing) : append(root,
+                `<item row="${row}" column="${column}">${textProperty(value)}</item>`);
+        }
+        if (matrix.tree && treeItem && treeItem !== root) {
+            const fields = itemTextFields(treeItem);
+            const field = fields[column];
+            if (field) { return { text: replaceNodeText(source, field, value) }; }
+            const extra = Array.from({ length: column - fields.length + 1 }, (_, i) =>
+                textProperty(i + fields.length === column ? value : '')).join('\n');
+            return append(treeItem, extra, treeItem.children.find((node) => node.tag === 'item'));
+        }
+    }
+    if (matrix.cropped || !['addRow', 'addColumn', 'removeRow', 'removeColumn'].includes(action)) { return {}; }
+    const isColumn = action.endsWith('Column');
+    const tag = isColumn ? 'column' : 'row';
+    const count = isColumn ? matrix.width : matrix.height;
+    const heads = childNodes(root, tag);
+    if (matrix.tree && !isColumn) { return {}; }
+    if (action.startsWith('add')) {
+        if (count >= ITEM_EDITOR_LIMIT) { return {}; }
+        const blocks = Array.from({ length: count - heads.length + 1 }, () => '<' + tag + '/>');
+        return append(root, blocks.join('\n'), root.children.find((node) => node.tag === 'item'));
+    }
+    if (!count || matrix.tree) { return {}; }
+    const removed = childNodes(root, 'item').filter((node) => Number(node.attrs[tag]) === count - 1);
+    if (heads[count - 1]) { removed.push(heads[count - 1]); }
+    const edited = withoutNodes(source, removed);
+    const index = indexUi(parseXml(edited));
+    const updated = index.widgets.get(widget.name)?.find((entry) => entry.node.start === widget.node.start);
+    return updated ? setWidgetProperty(edited, updated, tag + 'Count', 'number', String(count - 1)) : {};
+}
+
+export function listItems(widget: UiWidget): UiItem[] {
+    const out: UiItem[] = [];
+    for (const c of widget.node.children) {
+        if (c.tag !== 'item') { continue; }
+        const t = itemTextNode(c);
+        out.push({ index: out.length, text: t ? t.text : '', node: c });
+    }
+    return out;
+}
+
+/**
+ * Replace the text content of a node (keeping attributes like `<string notr="true">`).
+ *
+ * Note that `node.end` points *after* the closing tag (the parser advances past it), so
+ * the content range is `[openEnd, < of the closing tag)` - do not slice to node.end.
+ */
+function replaceNodeText(source: string, node: XmlNode, text: string): string {
+    const open = source.slice(node.start, node.openEnd);
+    if (open.endsWith('/>')) {
+        return source.slice(0, node.start)
+            + `<${node.tag}>${escapeXml(text)}</${node.tag}>` + source.slice(node.end);
+    }
+    const close = source.lastIndexOf('</' + node.tag, node.end);
+    if (close < node.openEnd) { return source; }
+    return source.slice(0, node.openEnd) + escapeXml(text) + source.slice(close);
+}
+
+/** XML of one `<item>` block (no leading indent, no trailing newline) */
+function itemXml(indent: string, text: string): string {
+    return `<item>\n`
+        + `${indent} <property name="text">\n`
+        + `${indent}  <string>${escapeXml(text)}</string>\n`
+        + `${indent} </property>\n`
+        + `${indent}</item>`;
+}
+
+/** Change the text of the item at `index` */
+export function setItemText(
+    source: string, widget: UiWidget, index: number, text: string,
+): EditResult {
+    const it = listItems(widget)[index];
+    if (!it) { return { error: localize('There is no item #{0}', index + 1) }; }
+    const t = itemTextNode(it.node);
+    if (t) { return { text: replaceNodeText(source, t, text) }; }
+    // this item has no text property: insert one right after <item>
+    const indent = indentOf(source, it.node.start) + ' ';
+    const block = `\n${indent}<property name="text">\n${indent} <string>`
+        + `${escapeXml(text)}</string>\n${indent}</property>`;
+    return { text: source.slice(0, it.node.openEnd) + block + source.slice(it.node.openEnd) };
+}
+
+/** Append an item (after the last one; on a widget without items, at the end) */
+export function addItem(source: string, widget: UiWidget, text: string): EditResult {
+    const items = listItems(widget);
+    const itemIndent = indentOf(source, widget.node.start) + ' ';
+    if (items.length > 0) {
+        const last = items[items.length - 1];
+        return {
+            text: source.slice(0, last.node.end) + '\n' + itemIndent
+                + itemXml(itemIndent, text) + source.slice(last.node.end),
+        };
+    }
+    const closeIdx = source.lastIndexOf('</widget>', widget.node.end);
+    if (closeIdx < 0 || closeIdx < widget.node.start) {
+        return { error: localize('Could not find the closing tag of the widget') };
+    }
+    // hand the indent in front of </widget> over to the new item
+    const before = source.slice(0, closeIdx).replace(/[ \t]*$/, '');
+    const closeIndent = indentOf(source, closeIdx);
+    return {
+        text: before + itemIndent + itemXml(itemIndent, text) + '\n'
+            + closeIndent + source.slice(closeIdx),
+    };
+}
+
+/** Remove the item at `index` (with its line indent and newline, no blank line) */
+export function removeItem(source: string, widget: UiWidget, index: number): EditResult {
+    const it = listItems(widget)[index];
+    if (!it) { return { error: localize('There is no item #{0}', index + 1) }; }
+    let start = it.node.start;
+    const lineStart = source.lastIndexOf('\n', start - 1) + 1;
+    if (/^[ \t]*$/.test(source.slice(lineStart, start))) { start = lineStart; }
+    let end = it.node.end;
+    while (end < source.length && (source[end] === ' ' || source[end] === '\t')) { end++; }
+    if (source[end] === '\r') { end++; }
+    if (source[end] === '\n') { end++; }
+    return { text: source.slice(0, start) + source.slice(end) };
+}
+
+/** Move the item at `from` to position `to` (reorders the blocks, contents untouched) */
+export function moveItem(
+    source: string, widget: UiWidget, from: number, to: number,
+): EditResult {
+    const items = listItems(widget);
+    if (!items[from]) { return { error: localize('There is no item #{0}', from + 1) }; }
+    if (to < 0 || to >= items.length || to === from) { return { text: source }; }
+
+    const first = items[0];
+    const last = items[items.length - 1];
+    const regionStart = source.lastIndexOf('\n', first.node.start - 1) + 1;
+    const region = source.slice(regionStart, last.node.end);
+    const blocks = items.map((it) => source.slice(it.node.start, it.node.end));
+    // only whitespace may sit between the items, otherwise reordering would drop something
+    let rest = region;
+    for (const b of blocks) { rest = rest.replace(b, ''); }
+    if (!/^[ \t\r\n]*$/.test(rest)) {
+        return { error: localize('There is other content between the items, cannot reorder') };
+    }
+    const indent = indentOf(source, first.node.start);
+    const order = blocks.slice();
+    const [moved] = order.splice(from, 1);
+    order.splice(to, 0, moved);
+    return {
+        text: source.slice(0, regionStart) + indent + order.join('\n' + indent)
+            + source.slice(last.node.end),
+    };
+}
+
+/**
+ * Compute the smallest replacement range that turns oldText into newText.
+ * Only that range is replaced on write - replacing the whole document makes VS Code
+ * re-diff and re-tokenize the entire XML, which is slow on big files.
+ */
+export function diffRange(oldText: string, newText: string): {
+    start: number; end: number; insert: string;
+} {
+    const a = oldText;
+    const b = newText;
+    const max = Math.min(a.length, b.length);
+    let start = 0;
+    while (start < max && a.charCodeAt(start) === b.charCodeAt(start)) { start++; }
+    // VS Code positions cannot address the middle of a CRLF or a Unicode surrogate pair.
+    const splitsUnit = (text: string, i: number): boolean => {
+        const left = text.charCodeAt(i - 1);
+        const right = text.charCodeAt(i);
+        return (left === 13 && right === 10)
+            || (left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff);
+    };
+    if (splitsUnit(a, start) || splitsUnit(b, start)) { start--; }
+    let tail = 0;
+    while (tail < max - start
+        && a.charCodeAt(a.length - 1 - tail) === b.charCodeAt(b.length - 1 - tail)) {
+        tail++;
+    }
+    if (tail > 0 && (splitsUnit(a, a.length - tail) || splitsUnit(b, b.length - tail))) { tail--; }
+    return { start, end: a.length - tail, insert: b.slice(start, b.length - tail) };
+}

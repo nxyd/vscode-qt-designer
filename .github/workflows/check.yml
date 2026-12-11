@@ -1,0 +1,44 @@
+name: Build and test
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  qt:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 5
+            packages: qtbase5-dev qttools5-dev qt5-qmake
+            qmake: /usr/bin/qmake
+          - version: 6
+            packages: qt6-base-dev qt6-tools-dev qmake6
+            qmake: /usr/bin/qmake6
+    name: Linux Qt ${{ matrix.version }}
+    env:
+      QTUI_QMAKE: ${{ matrix.qmake }}
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install Qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.packages }}
+      - run: npm ci
+      - run: npm test
+      - run: npm run package:vsix
