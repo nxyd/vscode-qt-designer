@@ -279,7 +279,8 @@ export class Toolchain {
 
     private sourceHash(): string {
         const h = crypto.createHash('sha1');
-        for (const f of ['qtui-render.cpp', 'qtui-render.pro']) {
+        for (const f of safeReaddir(this.helperSrcDir).filter((name) => /\.(?:cpp|h|pro)$/.test(name)).sort()) {
+            h.update(f);
             try {
                 h.update(fs.readFileSync(path.join(this.helperSrcDir, f)));
             } catch {

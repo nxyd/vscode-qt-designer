@@ -111,7 +111,8 @@ function buildHelper() {
     qtBins = run(qmake, ['-query', 'QT_INSTALL_BINS']).stdout.trim();
     const ver = run(qmake, ['-query', 'QT_VERSION']).stdout.trim();
     const fingerprint = crypto.createHash('sha1').update(qmake);
-    for (const source of ['qtui-render.cpp', 'qtui-render.pro']) {
+    for (const source of fs.readdirSync(path.join(extRoot, 'helper')).filter((name) => /\.(?:cpp|h|pro)$/.test(name)).sort()) {
+        fingerprint.update(source);
         fingerprint.update(fs.readFileSync(path.join(extRoot, 'helper', source)));
     }
     const buildDir = path.join(os.tmpdir(), 'qtui-test-' + ver + '-' + fingerprint.digest('hex').slice(0, 12));
@@ -197,6 +198,29 @@ function checkContainerOutlines(helper) {
     }
 }
 
+function checkImageResourceHints(helper) {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'qtui-resource-hints-'));
+    try {
+        const ui = path.join(folder, 'hints.ui');
+        const bundle = path.join(folder, 'images.rcc');
+        // rcc --binary --format-version 1: a 1x1 PBM aliased to :/hint-test/ok.pbm.
+        fs.writeFileSync(bundle, Buffer.from('cXJlcwAAAAEAAABLAAAAFAAAACEAAAAJUDEKMSAxCjEKAAkFdHKkAGgAaQBuAHQALQB0AGUAcwB0AAYHXlaNAG8AawAuAHAAYgBtAAAAAAACAAAAAQAAAAEAAAAAAAIAAAABAAAAAgAAABgAAAAAAAEAAAAA', 'base64'));
+        fs.writeFileSync(ui, `<ui version="4.0"><class>Form</class><widget class="QLabel" name="Form">
+            <property name="pixmap"><pixmap>:/hint-test/ok.pbm</pixmap></property>
+            <property name="windowIcon"><iconset theme="unused-theme"><normaloff>local.png</normaloff>
+                <disabledon>:/missing-icon</disabledon></iconset></property>
+            <property name="spritePath"><string>:/missing-sprite</string></property>
+            <property name="text"><string>:/literal-text</string></property></widget></ui>`);
+        const input = [[bundle], []].map((rcc) => JSON.stringify({ ui, rcc })).join('\n') + '\n';
+        const run = cp.spawnSync(helper, ['--server'], { env: qtEnv(), encoding: 'utf8', input });
+        if (run.status !== 0) { throw new Error(run.stderr || 'resource test renderer failed'); }
+        const outputs = run.stdout.trim().split('\n').map((line) => JSON.parse(line));
+        const expected = [':/missing-icon', ':/missing-sprite'];
+        require('node:assert/strict').deepEqual(outputs.map((o) => o.missingImageResources?.sort()),
+            [expected, [':/hint-test/ok.pbm', ...expected]]);
+    } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+}
+
 function main() {
     console.log(`Project root: ${projectRoot}`);
     const helper = buildHelper();
@@ -220,6 +244,29 @@ function main() {
     const outlines = checkContainerOutlines(helper);
     if (outlines) { failures.push('Designer container outlines: ' + outlines); }
     else { console.log('Designer container outlines: passed'); }
+    // A display label containing spaces must never be serialized as the .ui enum token.
+    const catalogRun = run(helper, ['--property-catalogs']);
+    const assert = require('node:assert/strict');
+    assert.equal(catalogRun.code, 0, catalogRun.stderr);
+    const { locales, fonts } = JSON.parse(catalogRun.stdout);
+    assert.ok(Array.isArray(fonts)); // Headless CI need not have a particular system font.
+    assert.ok(locales.countriesFor.English.includes('UnitedStates') && locales.countriesFor.German.includes('Germany'));
+    assert.ok(!locales.countriesFor.German.includes('UnitedStates'));
+    const inspectorRun = run(helper, ['--ui', path.join(extRoot, 'test', 'fixtures', 'PropertyEditors.ui')]);
+    assert.equal(inspectorRun.code, 0, inspectorRun.stderr);
+    const frame = JSON.parse(inspectorRun.stdout);
+    const inspector = frame.root;
+    const table = frame.paletteTables[inspector.properties.palette.paletteId];
+    const brush = (t, group) => frame.paletteRecords[t[group].ButtonText].color;
+    assert.deepEqual(brush(table,'active'), {r:17,g:34,b:51,a:255});
+    assert.deepEqual(brush(table,'disabled'), {r:119,g:119,b:119,a:128});
+    const button = inspector.children.find(w => w.name === 'first');
+    assert.equal(button.properties.cursor.parts.shape, 'PointingHandCursor');
+    assert.deepEqual(button.properties.locale.parts, { country: 'Germany', language: 'German' });
+    const flags = inspector.children.find(w => w.name === 'flagsLabel').properties.textInteractionFlags;
+    assert.equal(flags.flagBits, flags.enumValues['Qt::TextSelectableByMouse'] | flags.enumValues['Qt::LinksAccessibleByMouse']);
+    checkImageResourceHints(helper);
+    console.log('Native image resource hints: passed');
 
     for (const file of files) {
         const rel = path.relative(projectRoot, file);

@@ -19,6 +19,7 @@
 #include <QCommandLinkButton>
 #include <QDoubleSpinBox>
 #include <QFontInfo>
+#include <QFontDatabase>
 #include <QGroupBox>
 #include <QLabel>
 #include <QLayout>
@@ -81,6 +82,8 @@
 #include <QXmlStreamReader>
 
 #include <cstdio>
+#include "cursorlocale.h"
+#include "paletteeditor.h"
 
 // ---------------------------------------------------------------- global maps
 
@@ -121,7 +124,7 @@ static QString variantToString(const QVariant &v, const QMetaProperty &mp)
     case QVariant::ULongLong:
         if (mp.isEnumType())
             return QString::fromLatin1(mp.enumerator().valueToKey(v.toInt()));
-        return QString::number(v.toLongLong());
+        return v.type() == QVariant::ULongLong ? QString::number(v.toULongLong()) : QString::number(v.toLongLong());
     case QVariant::Double:
         return QString::number(v.toDouble(), 'g', 15);
     case QVariant::Date:
@@ -156,7 +159,7 @@ static QString variantToString(const QVariant &v, const QMetaProperty &mp)
     case QVariant::Pixmap:
         return v.value<QPixmap>().isNull() ? QStringLiteral("(null)") : QStringLiteral("(pixmap)");
     case QVariant::Cursor:
-        return QStringLiteral("(cursor)");
+        return qtui::cursorKey(v.value<QCursor>());
     case QVariant::KeySequence:
         return v.value<QKeySequence>().toString(QKeySequence::PortableText);
     default:
@@ -169,6 +172,27 @@ static QString variantToString(const QVariant &v, const QMetaProperty &mp)
 
 static QJsonObject compoundValues(const QVariant &value)
 {
+    if (value.type() == QVariant::Brush || value.type() == QVariant::Color) {
+        const bool isBrush = value.type() == QVariant::Brush;
+        const QBrush brush = isBrush ? value.value<QBrush>() : QBrush(value.value<QColor>());
+        const QColor color = brush.color();
+        QJsonObject out{{"red", color.red()}, {"green", color.green()}, {"blue", color.blue()}, {"alpha", color.alpha()}};
+        if (isBrush) { out["style"] = paletteeditor::brushStyleName(brush.style()); }
+        return out;
+    }
+    if (value.type() == QVariant::RectF) {
+        const QRectF rect = value.toRectF();
+        return {{"x",rect.x()},{"y",rect.y()},{"width",rect.width()},{"height",rect.height()}};
+    }
+    if (value.type() == QVariant::PointF) { const auto p = value.toPointF(); return {{"x",p.x()},{"y",p.y()}}; }
+    if (value.type() == QVariant::SizeF) { const auto s = value.toSizeF(); return {{"width",s.width()},{"height",s.height()}}; }
+    if (value.type() == QVariant::Char) { return {{"unicode",int(value.toChar().unicode())}}; }
+    if (value.type() == QVariant::StringList) {
+        const auto items = value.toStringList();
+        return {{"count", items.size()}, {"entries",QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(items)).toJson(QJsonDocument::Compact))}};
+    }
+    if (value.type() == QVariant::Locale) { return qtui::localeParts(value.toLocale()); }
+    if (value.type() == QVariant::Cursor) { return {{QStringLiteral("shape"), qtui::cursorKey(value.value<QCursor>())}}; }
     if (value.type() == QVariant::Font) {
         const QFont font = value.value<QFont>();
         const auto strategy = font.styleStrategy();
@@ -380,6 +404,7 @@ struct UiMeta {
     QSet<QString> customContainers;
     QSet<QString> nativeWidgets;
     QStringList rccIncludes;             // <resources><include location=.../>
+    QSet<QString> imageResourcePaths;    // Only paths actually named by image properties in this form.
     QHash<QString, QString> lineOrientation; // Line widget name -> Qt::Horizontal / Qt::Vertical
     QHash<QString, uint> explicitFontFields;
     bool hasStyleSheet = false;
@@ -399,11 +424,17 @@ static UiMeta readUiMeta(const QString &path)
     QStringList widgetClasses; // open <widget> elements, innermost last
     QStringList widgetNames;
     QStringList elements;
+    bool readingImagePath = false;
+    QString imagePath;
     while (!xml.atEnd()) {
         xml.readNext();
         if (xml.isStartElement()) {
             const auto tag = xml.name();
             elements.append(tag.toString());
+            readingImagePath = tag == QLatin1String("pixmap") || tag == QLatin1String("iconset")
+                || (elements.size() >= 2 && elements.at(elements.size() - 2) == QLatin1String("iconset"))
+                || (tag == QLatin1String("string") && curProperty.contains(QLatin1String("sprite"), Qt::CaseInsensitive));
+            imagePath.clear();
             if (tag == QLatin1String("customwidgets"))
                 section = QStringLiteral("cw");
             else if (tag == QLatin1String("resources"))
@@ -469,7 +500,14 @@ static UiMeta readUiMeta(const QString &path)
                     meta.rccIncludes << loc;
             }
             if (xml.isEndElement()) { elements.removeLast(); }
+        } else if (xml.isCharacters() && readingImagePath) {
+            imagePath += xml.text().toString();
         } else if (xml.isEndElement()) {
+            if (readingImagePath) {
+                const QString path = imagePath.trimmed();
+                if (path.startsWith(QLatin1String(":/"))) { meta.imageResourcePaths.insert(path); }
+                readingImagePath = false;
+            }
             elements.removeLast();
             const auto tag = xml.name();
             if (tag == QLatin1String("customwidgets") || tag == QLatin1String("resources"))
@@ -562,6 +600,18 @@ struct PropertyInfo {
 struct PropertyCache {
     QHash<const QMetaObject *, QVector<PropertyInfo>> classes;
     bool compact = false;
+    paletteeditor::PalettePool brushes;
+    QJsonArray palettes;
+    QHash<qint64, int> paletteKeys;
+    int paletteId(const QPalette &palette) {
+        const qint64 key = palette.cacheKey();
+        const auto found = paletteKeys.constFind(key);
+        if (found != paletteKeys.constEnd()) { return found.value(); }
+        const int id = palettes.size();
+        palettes.append(paletteeditor::paletteMap(palette, brushes));
+        paletteKeys.insert(key, id);
+        return id;
+    }
 
     QJsonObject schemas() const
     {
@@ -620,11 +670,13 @@ static QVector<PropertyInfo> describeProperties(const QMetaObject *meta)
                 info.description[QStringLiteral("t")] = QStringLiteral("Qt::Alignment");
             }
             QJsonArray keys;
+            QJsonObject enumValues;
             QSet<int> seen;
             for (int k = 0; k < enumeration.keyCount(); ++k) {
                 const QString key = scopedKey(info.scope, enumeration.key(k));
                 keys.append(key);
                 const int bits = enumeration.value(k);
+                if (property.isFlagType()) { enumValues[key] = double(quint32(bits)); }
                 // aliases with the same value keep the first declared single flag.
                 if (property.isFlagType() && bits != 0 && (bits & (bits - 1)) == 0
                     && !seen.contains(bits)) {
@@ -633,8 +685,10 @@ static QVector<PropertyInfo> describeProperties(const QMetaObject *meta)
                 }
             }
             info.description[QStringLiteral("enum")] = keys;
-            if (property.isFlagType())
+            if (property.isFlagType()) {
                 info.description[QStringLiteral("flag")] = true;
+                info.description[QStringLiteral("enumValues")] = enumValues;
+            }
         }
         properties.append(info);
     }
@@ -661,7 +715,7 @@ static bool designerPropertyVisible(const PropertyInfo &info, const QWidget *wid
     static const QSet<QString> fakeProperties{
         QStringLiteral("focusPolicy"), QStringLiteral("cursor"), QStringLiteral("toolTip"),
         QStringLiteral("whatsThis"), QStringLiteral("acceptDrops"), QStringLiteral("dragEnabled"),
-        QStringLiteral("floatable"), QStringLiteral("nativeMenuBar"), QStringLiteral("modal"),
+        QStringLiteral("floatable"), QStringLiteral("nativeMenuBar"),
         QStringLiteral("unifiedTitleAndToolBarOnMac"), QStringLiteral("floating"),
     };
     return (info.designable && info.property.isWritable())
@@ -1052,6 +1106,7 @@ static QJsonObject widgetProperties(QWidget *w, QWidget *root, PropertyCache &ca
         if (info.property.isFlagType()) {
             QStringList keys;
             const int bits = value.toInt();
+            entry[QStringLiteral("flagBits")] = double(quint32(bits));
             for (const auto &flag : info.flags) {
                 if ((bits & flag.first) == flag.first)
                     keys.append(flag.second);
@@ -1064,6 +1119,12 @@ static QJsonObject widgetProperties(QWidget *w, QWidget *root, PropertyCache &ca
             const QJsonObject parts = compoundValues(value);
             if (!parts.isEmpty())
                 entry[QStringLiteral("parts")] = parts;
+        }
+        if (visible && value.type() == QVariant::Palette) {
+            entry[QStringLiteral("paletteId")] = cache.paletteId(value.value<QPalette>());
+            const QWidget *parent = w->parentWidget();
+            entry[QStringLiteral("superPaletteId")] = cache.paletteId(w->isWindow() || !parent
+                ? QApplication::palette(w) : parent->palette());
         }
         props[info.name] = entry;
     }
@@ -1433,6 +1494,18 @@ int main(int argc, char **argv)
 #endif
 
     QApplication app(argc, argv);
+    if (QCoreApplication::arguments().contains(QStringLiteral("--property-catalogs"))) {
+        QJsonObject catalogs;
+        catalogs[QStringLiteral("locales")] = qtui::localeCatalog();
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+        catalogs[QStringLiteral("fonts")] = QJsonArray::fromStringList(QFontDatabase().families());
+#else
+        catalogs[QStringLiteral("fonts")] = QJsonArray::fromStringList(QFontDatabase::families());
+#endif
+        const QByteArray bytes = QJsonDocument(catalogs).toJson(QJsonDocument::Compact);
+        std::fwrite(bytes.constData(), 1, size_t(bytes.size()), stdout);
+        return 0;
+    }
 
 #if defined(Q_OS_WIN) && QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     // Qt 5 caches Windows theme handles opened for the first native window. Keep
@@ -1785,11 +1858,19 @@ int main(int argc, char **argv)
     out[QStringLiteral("rcc")] = rcc;
     out[QStringLiteral("customWidgets")] = QJsonObject();
     if (withTree) {
+        // Query the live Qt resource namespace, including aliases from registered binary bundles.
+        QJsonArray missing;
+        for (const QString &path : meta.imageResourcePaths) {
+            if (!QFileInfo(path).isFile()) { missing.append(path); }
+        }
+        out[QStringLiteral("missingImageResources")] = missing;
         out[QStringLiteral("availableStyles")] = availableStyles;
         PropertyCache cache;
         cache.compact = compactProperties;
         int hoverPixelBudget = 1000000;
         out[QStringLiteral("root")] = dumpWidget(root, root, cache, hoverPixelBudget, loader.declaredWidgets);
+        out[QStringLiteral("paletteTables")] = cache.palettes;
+        out[QStringLiteral("paletteRecords")] = cache.brushes.records();
         if (compactProperties) { out[QStringLiteral("propertySchemas")] = cache.schemas(); }
     }
 

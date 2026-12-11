@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>InspectorForm</class>
+ <widget class="QWidget" name="InspectorForm">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>320</width><height>160</height></rect></property>
+  <property name="locale"><locale language="German" country="Germany"/></property>
+  <property name="palette"><palette>
+   <active><colorrole role="ButtonText"><brush brushstyle="SolidPattern"><color alpha="255"><red>17</red><green>34</green><blue>51</blue></color></brush></colorrole></active>
+   <inactive><colorrole role="ButtonText"><brush brushstyle="SolidPattern"><color alpha="255"><red>85</red><green>51</green><blue>34</blue></color></brush></colorrole></inactive>
+   <disabled><colorrole role="ButtonText"><brush brushstyle="SolidPattern"><color alpha="128"><red>119</red><green>119</green><blue>119</blue></color></brush></colorrole></disabled>
+  </palette></property>
+  <widget class="QPushButton" name="first">
+   <property name="geometry"><rect><x>8</x><y>12</y><width>120</width><height>36</height></rect></property>
+   <property name="cursor"><cursorShape>PointingHandCursor</cursorShape></property>
+   <property name="text"><string comment="action">First</string></property>
+   <property name="shortcut"><string>Ctrl+K, Ctrl+A</string></property>
+   <property name="choices" stdset="0"><stringlist notr="true"><string>One</string><string>Two &amp; three</string></stringlist></property>
+   <property name="site" stdset="0"><url><string>https://example.org/forms?a=1&amp;b=2</string></url></property>
+  </widget>
+  <widget class="QPushButton" name="second">
+   <property name="geometry"><rect><x>148</x><y>12</y><width>120</width><height>36</height></rect></property>
+   <property name="text"><string>Second</string></property>
+  </widget>
+  <widget class="QLabel" name="flagsLabel">
+   <property name="geometry"><rect><x>8</x><y>65</y><width>260</width><height>35</height></rect></property>
+   <property name="textInteractionFlags"><set>Qt::LinksAccessibleByMouse|Qt::TextSelectableByMouse</set></property>
+   <property name="text"><string>Text interaction flags</string></property>
+  </widget>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

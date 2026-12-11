@@ -27,3 +27,4 @@ isEmpty(QTUI_UITOOLS_LIB) {
 }
 
 SOURCES += qtui-render.cpp
+HEADERS += $$files($$PWD/*.h)
