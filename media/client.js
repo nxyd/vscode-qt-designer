@@ -345,6 +345,10 @@
         awaitingDrag = null;
         state.deferredPayload = null;
         state.payload = payload;
+        state.missingImageResources = new Set(payload.missingImageResources || []);
+        for (const controls of state.propNodes.values()) {
+            if (controls.resourcePath || controls.resourceHint) { updateResourceHint(controls); }
+        }
         // Note: do not clear the property panel or the widget tree here.
         // Holding an arrow key renders every frame, clearing and rebuilding visibly flickers.
         paintGuides([]);
@@ -2495,6 +2499,7 @@
         return JSON.stringify([scope, rows.map((r) => [
             r.name, r.kind, r.editable, r.disabled, r.options, r.declaringClass, r.declared !== undefined,
             r.parent, r.expandable, r.min, r.max, r.layoutName, r.gridItem, r.multiline,
+            r.editor, r.editorDialog, r.propSig,
         ]), items?.map((i) => i.text)]);
     }
 
@@ -2503,6 +2508,29 @@
         state.propGroupScope = scope;
         state.closedPropGroups.clear();
         state.openCompoundProps.clear();
+    }
+
+    function resourcePathForRow(row) {
+        if (row.mixed) { return; }
+        if (row.resourcePath) { return row.resourcePath; }
+        if ((row.kind === 'iconset' && !row.expandable && row.field !== 'theme') || row.kind === 'pixmap'
+            || (row.kind === 'string' && /sprite/i.test(row.name))) { return row.value; }
+    }
+
+    function updateResourceHint(controls) {
+        const path = controls.resourcePath?.trim();
+        const missing = state.missingImageResources?.has(path)
+            && (controls.node.value === undefined || controls.node.value === controls.editorValue);
+        if (missing && !controls.resourceHint) {
+            controls.resourceHint = elNew('div', 'prop-resource-hint');
+            controls.wrap.appendChild(controls.resourceHint);
+        }
+        if (controls.resourceHint) {
+            controls.resourceHint.hidden = !missing;
+            if (missing) {
+                controls.resourceHint.textContent = l10n('Resource not found in the preview: {0}. Check the path or include its resource bundle.', path);
+            }
+        }
     }
 
     /** Structure unchanged: only write the values back into the existing inputs/selects */
@@ -2515,19 +2543,24 @@
             if (nameEl) { nameEl.title = propTitle(row); }
             reset.hidden = !row.resettable;
             const mixed = !!row.mixed;
-            if (node.type === 'checkbox') {
+            if (node.updateEditorValue) {
+                if (controls.editorValue !== row.value && !node.contains?.(document.activeElement)) { node.updateEditorValue(row.value); }
+            } else if (node.type === 'checkbox') {
                 node.checked = !mixed && String(row.value).toLowerCase() === 'true';
                 node.indeterminate = mixed;
             } else if (node.tagName === 'SELECT') {
                 node.value = mixed ? '' : String(row.value);
             } else if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') {
                 const active = document.activeElement;
-                if (active !== node) { node.value = mixed ? '' : String(row.value); }
+                if (active !== node) { node.value = mixed ? '' : propInputValue(row); }
                 node.placeholder = mixed ? l10n('(multiple values)') : '';
             } else {
                 node.textContent = mixed ? l10n('(multiple values)') : (row.value === '' ? '—' : row.value);
                 node.title = row.value;
             }
+            controls.resourcePath = resourcePathForRow(row);
+            controls.editorValue = row.value;
+            if (controls.resourcePath || controls.resourceHint) { updateResourceHint(controls); }
         }
     }
 
@@ -2924,6 +2957,7 @@
 
     function bindPropertyToggle(header, details, remember) {
         header.addEventListener('click', (event) => {
+            if (event.target?.closest?.('input, textarea, select, button')) { return; }
             event.preventDefault();
             details.open = !details.open;
             if (!state.propFilter) { remember(details.open); }
@@ -2961,12 +2995,17 @@
             + (row.modified ? '   ' + l10n('set explicitly in the .ui file') : '');
     }
 
+    function propInputValue(row) {
+        const value = String(row.value ?? '');
+        return row.editor === 'richTip' ? value.replace(/\\/g, '\\\\').replace(/\r\n?|\n/g, '\\n') : value;
+    }
+
     function propRow(pathArr, row, manyPaths) {
         const wrap = elNew('div', 'prop-row' + (row.indent ? ' prop-sub' : ''));
         wrap.classList.toggle('prop-modified', !!row.modified);
         // Sub-rows (horizontal / vertical expanded from alignment) show the short name
         const nameEl = elNew('span', 'prop-name' + (row.editable ? '' : ' ro'),
-            row.label || row.name);
+            row.label ? l10n(row.label) : row.name);
         nameEl.title = propTitle(row);
         wrap.appendChild(nameEl);
 
@@ -2977,7 +3016,12 @@
             return row.axis === 'h' ? `${value}|${row.parts.v}` : `${row.parts.h}|${value}`;
         };
 
+        const sendImage = (value) => vscode.postMessage({
+            type: 'chooseImage', prop: propName, kind: row.kind, field: row.field, value,
+            path: pathArr, paths: manyPaths, widgetName: pathArr ? state.byPath.get(pathKey(pathArr))?.name : undefined,
+        });
         const post = (raw) => {
+            if (row.kind === 'iconset') { sendImage(raw); return; }
             const value = withSibling(raw);
             if (manyPaths) {
                 vscode.postMessage({
@@ -2996,7 +3040,21 @@
         const placeholder = row.mixed ? l10n('(multiple values)') : '';
         let node;
 
-        if ((row.editable || row.disabled) && row.kind === 'bool') {
+        if (row.editor === 'keySequence' && row.editable && window.qtDesignerTextFontEditors) {
+            const keys = window.qtDesignerTextFontEditors.createKeySequenceEditor({doc:document, row:{...row,prop:propName,path:pathArr},
+                t:L10N,post:(message) => post(message.value)});
+            node = keys.el; node.updateEditorValue = keys.setValue; wrap.appendChild(node);
+        } else if (row.editorDialog && !row.disabled && !manyPaths && row.kind === 'palette') {
+            const holder = elNew('div', 'prop-image-editor');
+            // The summary is a label the host already localized: a property value must never be
+            // run through the string table, where a user value or a Qt token could collide.
+            node = elNew('span', 'prop-val', row.value || l10n('System default'));
+            const button = elNew('button', 'prop-image-choose', '…'); button.type = 'button';
+            button.title = l10n('Edit Palette'); button.setAttribute('aria-label', button.title);
+            button.addEventListener('click', event => { event.stopPropagation(); vscode.postMessage({type:'openPalette',
+                path:pathArr, prop:propName, widgetName:state.byPath.get(pathKey(pathArr))?.name}); });
+            holder.appendChild(node); holder.appendChild(button); wrap.appendChild(holder);
+        } else if ((row.editable || row.disabled) && row.kind === 'bool') {
             const cb = document.createElement('input');
             cb.type = 'checkbox';
             cb.disabled = !!row.disabled;
@@ -3020,11 +3078,11 @@
             for (const o of opts) {
                 const op = document.createElement('option');
                 op.value = o;
-                op.textContent = row.optionLabels?.[o] ?? o;
+                op.textContent = row.optionLabels?.[o] ? l10n(row.optionLabels[o]) : o;
                 if (!row.mixed && o === row.value) { op.selected = true; }
                 sel.appendChild(op);
             }
-            sel.addEventListener('change', () => { if (sel.value) { post(sel.value); } });
+            sel.addEventListener('change', () => { if (sel.value || (!row.mixed && row.options.includes(''))) { post(sel.value); } });
             node = sel;
             wrap.appendChild(sel);
         } else if (row.editable) {
@@ -3032,17 +3090,18 @@
             if (row.multiline) { inp.rows = 2; }
             else { inp.type = row.kind === 'datetime' ? 'datetime-local'
                 : row.kind === 'date' || row.kind === 'time' ? row.kind
-                    : (row.field || row.layoutName !== undefined || row.gridItem) && row.kind === 'number' ? 'number' : 'text'; }
+                    : ['number','uint','double','float'].includes(row.kind) ? 'number' : 'text'; }
             if (inp.type === 'time' || inp.type === 'datetime-local') { inp.step = '1'; }
+            if (row.kind === 'double' || row.kind === 'float' || (row.field && ['QRectF','QPointF','QSizeF'].includes(row.type))) { inp.step = 'any'; }
             if (row.min !== undefined) { inp.min = String(row.min); }
             if (row.max !== undefined) { inp.max = String(row.max); }
-            inp.value = row.mixed ? '' : row.value;
+            inp.value = row.mixed ? '' : propInputValue(row);
             inp.placeholder = placeholder;
             let submitted;
             const submit = () => {
                 if (submitted === inp.value) { return; }
                 submitted = inp.value;
-                post(inp.value);
+                post(row.editor === 'richTip' ? inp.value.replace(/\\([\\n])/g, (_, ch) => ch === 'n' ? '\n' : '\\') : inp.value);
             };
             inp.addEventListener('focus', () => { submitted = inp.value; });
             inp.addEventListener('change', submit);
@@ -3055,8 +3114,31 @@
                 }
             });
             node = inp;
-            wrap.appendChild(inp);
-            if (inp.type === 'number') {
+            const sheetEditor = row.name === 'styleSheet' && !manyPaths;
+            const richTip = row.editor === 'richTip';
+            if ((row.kind === 'iconset' && row.expandable) || sheetEditor) {
+                inp.readOnly = true;
+            }
+            if (sheetEditor || richTip || (row.kind === 'iconset' && row.field !== 'theme') || row.kind === 'pixmap') {
+                const imageEditor = elNew('div', 'prop-image-editor');
+                const choose = elNew('button', 'prop-image-choose', '…');
+                choose.type = 'button';
+                choose.title = sheetEditor ? l10n('Edit Style Sheet…') : richTip ? l10n('Edit rich text…') : l10n('Choose image for {0}', row.label || row.name);
+                choose.setAttribute('aria-label', choose.title);
+                choose.addEventListener('click', (event) => {
+                    event.stopPropagation();
+                    if (sheetEditor) { vscode.postMessage({ type: 'openStyleSheet', path: pathArr }); }
+                    else if (richTip) { vscode.postMessage({type:'openRichTip', path:pathArr, paths:manyPaths, prop:propName,
+                        widgetName:pathArr ? state.byPath.get(pathKey(pathArr))?.name : undefined}); }
+                    else { sendImage(); }
+                });
+                imageEditor.appendChild(inp);
+                imageEditor.appendChild(choose);
+                wrap.appendChild(imageEditor);
+            } else {
+                wrap.appendChild(inp);
+            }
+            if (inp.type === 'number' && inp.step !== 'any') {
                 wrap.classList.add('prop-with-stepper');
                 const controls = elNew('div', 'prop-stepper');
                 for (const [direction, label] of [[1, l10n('Increase value')], [-1, l10n('Decrease value')]]) {
@@ -3091,13 +3173,19 @@
         reset.addEventListener('click', (event) => {
             event.stopPropagation();
             if (reset.hidden) { return; }
+            if (row.kind === 'iconset' && row.field) { sendImage(''); return; }
             vscode.postMessage({
                 type: 'resetProp', name: row.name, path: pathArr, paths: manyPaths,
                 widgetName: pathArr ? state.byPath.get(pathKey(pathArr))?.name : undefined,
             });
         });
         wrap.appendChild(reset);
-        state.propNodes.set(row.name, { node, reset, wrap, nameEl });
+        const controls = { node, reset, wrap, nameEl, resourcePath: resourcePathForRow(row), editorValue: row.value };
+        state.propNodes.set(row.name, controls);
+        if (controls.resourcePath !== undefined) {
+            updateResourceHint(controls);
+            node.addEventListener('input', () => updateResourceHint(controls));
+        }
 
         if (row.declared !== undefined) {
             wrap.appendChild(elNew('div', 'prop-declared', 'XML: ' + row.declared));
@@ -3842,6 +3930,16 @@
             const widget = state.byPath.get(pathKey(msg.path));
             if (widget?.name === msg.previous) { widget.name = msg.name; }
         }
+        else if (msg.type === 'paletteDialog') { window.qtDesignerPalette.open(msg, { t:l10n, post:(m) => vscode.postMessage(m) }); }
+        else if (msg.type === 'paletteSaved') { window.qtDesignerPalette.saved(msg); }
+        else if (msg.type === 'paletteLoaded') { window.qtDesignerPalette.load(msg); }
+        else if (msg.type === 'richTipDialog') { window.qtDesignerRichTip?.open(msg, {t:l10n, post:(message) => vscode.postMessage(message)}); }
+        else if (msg.type === 'richTipSaved') { window.qtDesignerRichTip?.saved(msg); }
+        else if (msg.type === 'styleSheetDialog') {
+            window.qtDesignerStyleSheetEditor.open(msg, { t: l10n, post: (message) => vscode.postMessage(message) });
+        }
+        else if (msg.type === 'styleSheetResourceResult') { window.qtDesignerStyleSheetEditor.resource(msg); }
+        else if (msg.type === 'styleSheetSaved') { window.qtDesignerStyleSheetEditor.saved(msg); }
         else if (msg.type === 'itemsDialog') { onItemsDialog(msg); }
         else if (msg.type === 'selectPath') { pick(msg.path, !!msg.additive); }
         else if (msg.type === 'selectAll') { selectAllWidgets(); }

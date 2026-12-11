@@ -74,6 +74,23 @@ const synthetic = `<?xml version="1.0" encoding="UTF-8"?>
 </ui>
 `;
 
+console.log('Image picker resource and state write-back');
+{
+    eq('resource alias and prefix resolve to the Qt URL', uiXml.qrcEntries(
+        '<RCC><qresource prefix="/app"><file alias="a&amp;b.svg">images/logo.svg</file></qresource></RCC>'),
+        [{ file: 'images/logo.svg', resource: ':/app/a&b.svg' }]);
+    const src = '<property name="icon"><iconset theme="edit-copy">old.png</iconset></property>';
+    eq('choosing a disabled image preserves the old normal image and theme',
+        uiXml.imagePropertyValue(src, { node: uiXml.parseXml(src) }, 'iconset', ':/app/a&b.svg', 'disabledoff'),
+        '<iconset theme="edit-copy"><normaloff>old.png</normaloff><disabledoff>:/app/a&amp;b.svg</disabledoff></iconset>');
+    for (const resources of ['', '<resources/>', '<resources><include location="old.qrc"/></resources>']) {
+        const form = synthetic.replace('</ui>', resources + '</ui>');
+        const result = uiXml.includeUiResource(form, uiXml.parseXml(form), 'a&b.qrc');
+        eq('resource include survives reloading: ' + resources, index(result).qrcIncludes,
+            resources.includes('old.qrc') ? ['old.qrc', 'a&b.qrc'] : ['a&b.qrc']);
+    }
+}
+
 console.log('Repeated writes to the same place must not change the file length');
 {
     let text = synthetic;

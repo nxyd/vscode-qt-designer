@@ -6,14 +6,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
-import { RenderOutput, Renderer, FlatWidget, findWidget, flatten, HelperWidget, HelperProp, TabRect, TextAnchor } from './render';
+import { RenderOutput, Renderer, FlatWidget, findWidget, flatten, HelperWidget, HelperProp, PropertyCatalogs, TabRect, TextAnchor } from './render';
 import {
     COMPOUND_FIELDS, DEFAULT_DIALOG_BUTTONS, EditResult, PropEdit, UiIndex, UiWidget, XmlNode, addItem, applyGeometryEdits, applyPropEdits,
     applyWidgetLayout, changeStackingOrder, compoundPropertyValues, detachableLayout, detachWidgetLayout, diffRange,
     gridDimensions, GridTrack, insertGridTrack, isLayoutClass, isSpacerClass, layoutCell, LayoutClass, LayoutPlacement,
     LayoutWidget, LAYOUT_CLASSES, MAX_GRID_TRACKS, SpacerProperties, defaultSpacerProperties, shiftedGridCell,
-    editItemMatrix, indexUi, insertPage, insertWidget, isEditableKind, itemMatrix, listItems, moveItem, parseXml, removeItem,
-    STRUCTURED_KINDS,
+    editItemMatrix, imagePropertyValue, includeUiResource, indexUi, insertPage, insertWidget, isEditableKind, itemMatrix, listItems, moveItem, parseXml, removeItem,
+    STRUCTURED_KINDS, ICON_FIELDS, iconValues, isIconField, UiProp,
     packBoxLayout, removeWidgets, renameWidget, reparentWidgets, swapPages, trailingSpacerItem,
     fontOverrideFields, resetProperty, removeXmlNodeAttribute, setCompoundField, setItemText,
     setWidgetAttribute, setWidgetProperty, setXmlNodeAttribute, singleWidgetUi,
@@ -22,7 +22,15 @@ import {
 import { AlignMode, Container, alignRects, minSelection, rectToString } from './align';
 import { paletteIcon } from './paletteIcons';
 import { pickImage, pickResource, relativeAssetPath } from './imagePicker';
+import { StyleSheetDraft, writeFormStyleSheet } from './formStyleSheet';
+import { DESIGNER_TOOL_TIP, DESIGNER_WHATS_THIS, DesignerTarget, designerMenuItems, runDesignerAction } from './designerActions';
+import {
+    INSPECTOR_WEBVIEW, InspectorDialogHandle, expandInspectorRows, inspectorDialogRequest,
+    inspectorDialogStale, inspectorEdit, inspectorPaletteWrite, inspectorResetField, inspectorRowSig,
+} from './inspectorEditors';
 
+import { isStructuredEditorKind, applyStructuredFieldEdit, applyStructuredValueEdit } from './structuredEditors';
+import { applyFontField } from './textFontEditors';
 type PageAction = 'appendPage' | 'insertPageBefore' | 'insertPageAfter' | 'deletePage'
     | 'movePageEarlier' | 'movePageLater';
 type PalettePreview = { png: string; width: number; height: number };
@@ -33,6 +41,8 @@ export interface PropRow {
     type: string;
     value: string;
     declared?: string;
+    /** Decoded XML path when the editor displays raw pixmap XML or an icon summary. */
+    resourcePath?: string;
     editable: boolean;
     disabled?: boolean;
     modified?: boolean;
@@ -64,6 +74,12 @@ export interface PropRow {
     axis?: 'h' | 'v';
     /** Flag sub-row: the value of the other axis, joined into a full `H|V` on submit */
     parts?: { h: string; v: string };
+    /** Typed inspector editor that owns the row (see inspectorEditors.ts) */
+    editor?: string;
+    /** The row is edited in its own host dialog, not inline */
+    editorDialog?: boolean;
+    /** Signature of the row target; a different value means an open editor is stale */
+    propSig?: string;
 }
 
 export interface RenderPayload {
@@ -76,6 +92,7 @@ export interface RenderPayload {
     style: string;
     configuredStyle?: string;
     availableStyles?: string[];
+    missingImageResources?: string[];
     elapsedMs: number;
     dirty: boolean;
     png: string;
@@ -173,6 +190,12 @@ function kindForType(type: string, hasEnum: boolean): string | undefined {
         case 'QLocale': return 'locale';
         case 'QBrush': return 'brush';
         case 'QUrl': return 'url';
+        case 'QPointF': return 'pointf';
+        case 'QSizeF': return 'sizef';
+        case 'QColor': return 'color';
+        case 'QChar': return 'char';
+        case 'qlonglong': case 'qint64': return 'longlong';
+        case 'qulonglong': case 'quint64': return 'ulonglong';
         case 'QRectF': return 'rectf';
         case 'QStringList': return 'stringlist';
         default: return undefined;
@@ -303,7 +326,48 @@ const COMMON_PROPS = [
 
 const COMMON_RANK = new Map(COMMON_PROPS.map((n, i) => [n, i]));
 
-export function buildPropRows(widget: HelperWidget, xml?: UiWidget): PropRow[] {
+function iconPropertyRows(row: PropRow, property?: UiProp): PropRow[] {
+    const values = iconValues(property);
+    const parent = { ...row, expandable: true, multiline: false, declared: undefined,
+        resourcePath: values.theme ? undefined : values.normaloff,
+        value: values.theme || values.normaloff };
+    return [parent, ...Object.keys(ICON_FIELDS).filter(isIconField).map((field) => ({
+        ...row, name: `${row.name}.${field}`, parent: row.name, prop: row.name, field, indent: 1,
+        label: vscode.l10n.t(ICON_FIELDS[field]), type: field === 'theme' ? 'QString' : 'QPixmap',
+        value: values[field], modified: !!values[field], resettable: !!values[field] && row.editable,
+        multiline: false, declared: undefined,
+    }))];
+}
+
+/** Extra information `buildPropRows()` needs from the panel (it has no session) */
+export interface PropRowContext {
+    idBased?: boolean;
+    /** Object names of the widgets of this form that can take focus (QLabel::buddy) */
+    focusWidgets?: string[];
+    /** Native helper catalogs (`session.output.catalogs`) */
+    catalogs?: PropertyCatalogs;
+    /** Deduplicated brush records of the last render (`session.output.paletteRecords`) */
+    paletteRecords?: unknown;
+    /** Number of selected widgets */
+    selectionCount?: number;
+}
+
+/**
+ * QLabel::buddy is an object name, not free text: offer the widgets of this form that
+ * can take focus plus an empty entry that clears it. A name the list does not know
+ * (imported from an older form) stays selectable, so an edit never drops it silently.
+ */
+function buddyOptions(value: string, self: string | undefined, focusWidgets?: string[]): string[] {
+    const out = [''];
+    for (const name of focusWidgets ?? []) {
+        if (name && name !== self && out.indexOf(name) < 0) { out.push(name); }
+    }
+    const current = value.trim();
+    if (current && out.indexOf(current) < 0) { out.push(current); }
+    return out;
+}
+
+export function buildPropRows(widget: HelperWidget, xml?: UiWidget, context?: PropRowContext): PropRow[] {
     const runtime = widget.properties ?? {};
     const xmlProps = xml?.props;
     const items: { row: PropRow; rank: number; order: number }[] = [];
@@ -375,23 +439,34 @@ export function buildPropRows(widget: HelperWidget, xml?: UiWidget): PropRow[] {
             row: {
                 name,
                 type: prop.t,
-                value: kind && STRUCTURED_KINDS.has(kind)
-                    ? xmlProp?.rawValue ?? (kind === 'url' ? prop.v : '') : prop.v,
+                // A QPixmap is a file path, not markup: showing the raw <pixmap> element
+                // only invites hand-editing XML, so the row carries the decoded path and
+                // the image picker next to it (iconset rows are summarised the same way).
+                value: kind === 'pixmap'
+                    ? (xmlProp?.value ?? prop.v)
+                    : (kind && STRUCTURED_KINDS.has(kind)
+                        ? xmlProp?.rawValue ?? (kind === 'url' ? prop.v : '') : prop.v),
+                resourcePath: kind === 'pixmap' ? (xmlProp?.value ?? prop.v) : undefined,
                 modified,
                 resettable,
-                declared: xmlProp && xmlProp.value !== prop.v ? xmlProp.value : undefined,
+                // The style sheet dialog is the only place to show the full QSS.
+                declared: name !== 'styleSheet' && xmlProp && xmlProp.value !== prop.v ? xmlProp.value : undefined,
                 disabled,
                 editable: !disabled && !!kind && isEditableKind(kind)
                     && !((name === 'text' || name === 'cleanText') && controlValueEditor(widget)),
                 kind,
-                multiline: !!kind && STRUCTURED_KINDS.has(kind),
-                options: prop.flag
-                    ? flagOptions(name, prop.t, prop.v, prop.enum)
-                    : (hasEnum ? prop.enum : undefined),
-                optionLabels: name === 'dockWidgetArea' ? {
-                    '0': vscode.l10n.t('No dock area'), '1': vscode.l10n.t('Left'), '2': vscode.l10n.t('Right'),
-                    '4': vscode.l10n.t('Top'), '8': vscode.l10n.t('Bottom'),
-                } : undefined,
+                // A pixmap path is one line; only real markup (palette, iconset, ...) is multiline
+                multiline: !!kind && STRUCTURED_KINDS.has(kind) && kind !== 'pixmap',
+                options: name === 'buddy' && !hasEnum && !prop.flag
+                    ? buddyOptions(prop.v, widget.name, context?.focusWidgets)
+                    : prop.flag
+                        ? flagOptions(name, prop.t, prop.v, prop.enum)
+                        : (hasEnum ? prop.enum : undefined),
+                optionLabels: name === 'buddy' ? { '': vscode.l10n.t('(no buddy)') }
+                    : name === 'dockWidgetArea' ? {
+                        '0': vscode.l10n.t('No dock area'), '1': vscode.l10n.t('Left'), '2': vscode.l10n.t('Right'),
+                        '4': vscode.l10n.t('Top'), '8': vscode.l10n.t('Bottom'),
+                    } : undefined,
                 declaringClass: prop.c,
                 section: rank === undefined ? 'other' : 'common',
             },
@@ -410,6 +485,7 @@ export function buildPropRows(widget: HelperWidget, xml?: UiWidget): PropRow[] {
                 name,
                 type: p.kind,
                 value: p.rawValue ?? p.value,
+                resourcePath: p.kind === 'pixmap' ? p.value : undefined,
                 modified: true,
                 resettable: name !== 'geometry' && xml?.node.tag !== 'spacer',
                 editable: isEditableKind(p.kind),
@@ -426,7 +502,10 @@ export function buildPropRows(widget: HelperWidget, xml?: UiWidget): PropRow[] {
     }
 
     items.sort((a, b) => (a.rank - b.rank) || (a.order - b.order));
-    return items.flatMap(({ row }) => {
+    const rows = items.flatMap(({ row }) => {
+        if (row.kind === 'iconset') {
+            return iconPropertyRows(row, (runtime[row.name]?.designerAttribute ? xml?.attrs : xmlProps)?.get(row.name));
+        }
         const fields = row.kind && COMPOUND_FIELDS.get(row.kind);
         if (!fields) { return [row]; }
         const runtimeValue = runtime[row.name];
@@ -481,6 +560,16 @@ export function buildPropRows(widget: HelperWidget, xml?: UiWidget): PropRow[] {
         }
         return [{ ...row, value: summary || row.value, declared: undefined, editable: false, expandable: true }, ...children];
     });
+    // Typed editors (cursor / locale, flags, numbers, palette) get the chance to replace or
+    // expand the plain rows. A row no editor claims stays exactly as built above.
+    return expandInspectorRows(rows, {
+        widget,
+        xml,
+        catalogs: context?.catalogs,
+        idBased: context?.idBased,
+        paletteRecords: context?.paletteRecords,
+        selectionCount: context?.selectionCount ?? 1,
+    });
 }
 
 interface GeometryChange {
@@ -498,6 +587,10 @@ interface DraftSpacer extends SpacerProperties {
 type HistoryEdit = ReturnType<typeof diffRange> & { drafts?: DraftSpacer[] };
 
 interface Session {
+    styleDraft?: StyleSheetDraft;
+    tipDraft?: { token: string; baseText: string; paths: number[][]; names: string[]; prop: 'toolTip' | 'whatsThis' };
+    /** Open token-guarded host dialog of a typed editor (palette) */
+    inspectorDialog?: InspectorDialogHandle;
     panel: vscode.WebviewPanel;
     docUri: vscode.Uri;
     column: vscode.ViewColumn;
@@ -1030,6 +1123,7 @@ export class PreviewManager implements vscode.Disposable {
                 style: out.style,
                 configuredStyle: look.style ?? '',
                 availableStyles: session.availableStyles,
+                missingImageResources: out.missingImageResources,
                 font: out.font,
                 styleSheet: out.styleSheet,
                 elapsedMs: out.elapsedMs,
@@ -1169,6 +1263,68 @@ export class PreviewManager implements vscode.Disposable {
         return Number.isFinite(n) && n >= 0 ? n : 0;
     }
 
+    /** Object names of the widgets of this form that can take focus (QLabel::buddy candidates) */
+    private focusWidgetNames(session: Session): string[] {
+        const out: string[] = [];
+        const visit = (widget: HelperWidget): void => {
+            const declared = session.index.widgets.has(widget.name) || session.index.spacers.has(widget.name);
+            if (declared && widget.properties?.focusPolicy?.v !== 'Qt::NoFocus') { out.push(widget.name); }
+            for (const child of widget.children ?? []) { visit(child); }
+        };
+        if (session.output) { visit(session.output.root); }
+        return out;
+    }
+
+    /** Everything the typed editors need from the panel state */
+    private propContext(session: Session, selectionCount: number, focusWidgets: string[]): PropRowContext {
+        return {
+            focusWidgets,
+            catalogs: session.output?.catalogs,
+            idBased: session.parsed?.root?.attrs.idbasedtr === 'true',
+            paletteRecords: session.output?.paletteRecords,
+            selectionCount,
+        };
+    }
+
+    /** All property rows of one widget, with the typed editors applied */
+    private propertyRowsFor(session: Session, pathArr: number[], widget: HelperWidget | undefined,
+        xml: UiWidget | undefined, context: PropRowContext): PropRow[] {
+        if (!widget) { return []; }
+        return [...buildGridItemRows(xml), ...buildLayoutRows(widget, xml), ...buildPropRows(widget, xml, context),
+            ...pagePropertyRows(this.pageFor(session, pathArr), session.index, widget)];
+    }
+
+    /**
+     * `.ui` kind of a property. The typed editors dispatch on this, not on the row kind:
+     * a cursor sub-row is `string` but its property is `cursorShape`.
+     */
+    private propertyKindFor(widget: HelperWidget | undefined, xml: UiWidget, prop: string): string {
+        const runtime = widget?.properties?.[prop];
+        const ui = (runtime?.designerAttribute ? xml.attrs : xml.props).get(prop);
+        if (ui?.kind) { return ui.kind === 'cursor' ? 'cursorShape' : ui.kind; }
+        if (runtime?.flag) { return 'set'; }
+        return runtime ? kindForType(runtime.t, false) ?? '' : '';
+    }
+
+    /**
+     * Validate one edit through the typed editors. `undefined` means no editor owns the
+     * property and the caller keeps its own write path. Single and multi selection go
+     * through here, so both reject exactly the same values.
+     */
+    private inspectorEditFor(session: Session, xml: UiWidget, widget: HelperWidget | undefined, prop: string,
+        field: unknown, value: string): { kind: string; value: string } | { error: string } | undefined {
+        const runtime = widget?.properties?.[prop];
+        return inspectorEdit({
+            prop,
+            kind: this.propertyKindFor(widget, xml, prop),
+            field: typeof field === 'string' ? field : undefined,
+            value,
+            property: (runtime?.designerAttribute ? xml.attrs : xml.props).get(prop),
+            widget,
+            catalogs: session.output?.catalogs,
+        });
+    }
+
     private sendCurrentSelection(session: Session): void {
         if (session.selection.length > 1) {
             this.sendMultiSelection(session, session.selection);
@@ -1182,8 +1338,8 @@ export class PreviewManager implements vscode.Disposable {
         const widget = findWidget(session.output.root, pathArr);
         if (!widget) { return; }
         const xml = this.uiWidgetFor(session, pathArr);
-        const props = [...buildGridItemRows(xml), ...buildLayoutRows(widget, xml), ...buildPropRows(widget, xml),
-            ...pagePropertyRows(this.pageFor(session, pathArr), session.index, widget)];
+        const props = this.propertyRowsFor(session, pathArr, widget, xml,
+            this.propContext(session, 1, this.focusWidgetNames(session)));
         const docked = props.find((row) => row.name === 'docked');
         if (docked && xml && this.dockMainWindow(session.index, xml)) {
             docked.editable = true;
@@ -1323,6 +1479,65 @@ export class PreviewManager implements vscode.Disposable {
                 await this.enqueue(session, () => this.applyPropertyEdit(session, msg));
                 break;
             }
+            case 'openPalette': await this.openPalette(session, msg); break;
+            case 'closePalette':
+                if (session.inspectorDialog?.token === msg.token) { session.inspectorDialog = undefined; } break;
+            case 'savePalette': await this.enqueue(session, () => this.savePalette(session, msg)); break;
+            case 'paletteFile': {
+                const draft = session.inspectorDialog;
+                if (!draft || draft.token !== msg.token) { break; }
+                const filters = { 'Qt Palette XML': ['xml'] };
+                try {
+                    if (msg.mode === 'load') {
+                        const [uri] = await vscode.window.showOpenDialog({filters, canSelectMany:false}) ?? [];
+                        if (!uri || session.inspectorDialog !== draft) { break; }
+                        if ((await vscode.workspace.fs.stat(uri)).size > MAX_UI_BYTES) { throw new Error('Palette exceeds the form size limit'); }
+                        const text = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8').replace(/^\uFEFF?\s*<\?xml[^?]*\?>/,'').trim();
+                        const root = parseXml(text,true);
+                        if (root?.tag !== 'palette' || /<!DOCTYPE/i.test(text)) { throw new Error('Expected <palette>'); }
+                        this.post(session,{type:'paletteLoaded',token:draft.token,value:text.slice(root.start,root.end)});
+                    } else if (msg.mode === 'export' && typeof msg.value === 'string') {
+                        const value = msg.value.trim() || '<palette/>';
+                        if (value.length > MAX_UI_BYTES || parseXml(value,true)?.tag !== 'palette') { break; }
+                        const uri = await vscode.window.showSaveDialog({filters});
+                        if (uri && session.inspectorDialog === draft) { await vscode.workspace.fs.writeFile(uri,Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n'+value+'\n')); }
+                    }
+                } catch (e) { void vscode.window.showWarningMessage(vscode.l10n.t('Qt Designer: {0}',String(e))); }
+                break;
+            }
+            case 'openRichTip': await this.openRichTip(session, msg); break;
+            case 'closeRichTip':
+                if (session.tipDraft?.token === msg.token) { session.tipDraft = undefined; } break;
+            case 'saveRichTip': await this.enqueue(session, () => this.saveRichTip(session, msg)); break;
+            case 'openStyleSheet':
+                if (Array.isArray(msg.path)) { await this.openStyleSheet(session, msg.path); }
+                break;
+            case 'closeStyleSheet':
+                if (session.styleDraft?.token === msg.token) { session.styleDraft = undefined; }
+                break;
+            case 'styleSheetResource': {
+                const draft = session.styleDraft;
+                if (!draft || draft.token !== msg.token) { break; }
+                let url = '';
+                try {
+                    const { index } = await this.freshIndex(session);
+                    const picked = await pickResource(session.docUri, index.qrcIncludes);
+                    if (picked?.qrc && session.styleDraft === draft) {
+                        url = picked.image;
+                        draft.bundles.set(url, picked.qrc);
+                    }
+                } finally {
+                    this.post(session, { type: 'styleSheetResourceResult', token: draft.token, path: url });
+                }
+                break;
+            }
+            case 'saveStyleSheet':
+                await this.enqueue(session, () => this.saveStyleSheet(session, msg));
+                break;
+            case 'chooseImage': {
+                await this.choosePropertyImage(session, msg);
+                break;
+            }
             case 'itemOp': {
                 await this.enqueue(session, () => this.applyItemOp(session, msg));
                 break;
@@ -1443,6 +1658,10 @@ export class PreviewManager implements vscode.Disposable {
                 const paths = Array.isArray(msg.paths) ? (msg.paths as number[][]) : (Array.isArray(p) ? [p] : []);
                 if ((id === 'cut' || id === 'copy' || id === 'paste') && Array.isArray(p) && msg.tab === undefined) {
                     await this.enqueue(session, () => this.editClipboard(session, id, p, paths));
+                } else if (id.startsWith('designer:') && Array.isArray(p) && msg.tab === undefined) {
+                    await this.enqueue(session, () => this.editDesignerAction(session, id, paths.length ? paths : [p]));
+                } else if (id === 'editStyleSheet' && Array.isArray(p) && paths.length <= 1 && msg.tab === undefined) {
+                    await this.openStyleSheet(session, p);
                 } else if (id === 'delete') {
                     await this.enqueue(session, () => this.deleteWidgets(session, paths));
                 } else if (Array.isArray(p) && (id === 'appendPage' || id === 'insertPageBefore'
@@ -1568,9 +1787,11 @@ export class PreviewManager implements vscode.Disposable {
         }
 
         // Index the property table of every widget by name once, it is queried repeatedly
+        const focusWidgets = this.focusWidgetNames(session);
+        const context = this.propContext(session, widgets.length, focusWidgets);
         const perWidget = widgets.map((w, i) => {
             const m = new Map<string, PropRow>();
-            for (const r of buildPropRows(w, xmls[i])) { m.set(r.name, r); }
+            for (const r of buildPropRows(w, xmls[i], context)) { m.set(r.name, r); }
             return m;
         });
 
@@ -1585,7 +1806,7 @@ export class PreviewManager implements vscode.Disposable {
             if (per.some((r) => !r || (!r.editable && !r.expandable && !r.disabled))) { continue; }
             const values = new Set(per.map((r) => r!.value));
             const disabled = per.some((row) => row?.disabled);
-            rows.push({
+            const row: PropRow = {
                 ...base,
                 // A form requires unique names even when a selection shares the other fields.
                 editable: base.name !== 'objectName' && base.editable && !disabled,
@@ -1597,7 +1818,13 @@ export class PreviewManager implements vscode.Disposable {
                 mixed: values.size > 1,
                 modified: per.some((row) => row?.modified),
                 resettable: !disabled && per.some((row) => row?.resettable),
-            });
+                // A typed editor may only claim the row when it claims it on every widget.
+                editor: per.every((entry) => entry?.editor === base.editor) ? base.editor : undefined,
+                editorDialog: per.every((entry) => entry?.editorDialog === base.editorDialog)
+                    ? base.editorDialog : undefined,
+            };
+            row.propSig = inspectorRowSig(row);
+            rows.push(row);
         }
 
         const parents = new Set(rows.filter((row) => row.parent).map((row) => row.parent));
@@ -1616,6 +1843,7 @@ export class PreviewManager implements vscode.Disposable {
         const kind = String(msg.kind ?? '');
         const value = String(msg.value ?? '');
         if (!Array.isArray(paths) || !prop || prop === 'objectName' || paths.some((p) => this.draftSpacerFor(session, p))) { return; }
+        if (await this.structuredEdit(session, paths, msg)) { return; }
 
         const axis = prop === 'alignment' && (msg.axis === 'h' || msg.axis === 'v') ? msg.axis : undefined;
         if (axis && !(axis === 'h' ? ALIGN_H : ALIGN_V).includes(value)) { return; }
@@ -1631,6 +1859,23 @@ export class PreviewManager implements vscode.Disposable {
                 continue;
             }
             if (!xml) { continue; }
+            const runtime = session.output ? findWidget(session.output.root, p) : undefined;
+            // A typed editor (cursor / locale, flags, numbers) owns the whole property: it
+            // validates the picked value and returns the complete element to write, for every
+            // widget of the selection - the same path a single edit takes.
+            if (isUnwritableProp(runtime, prop, !!geometryEditFor(xml, prop, value)) || runtime?.properties?.[prop]?.designerEnabled === false) { return; }
+            const typed = GEOMETRY_FIELDS[prop] === undefined ? this.inspectorEditFor(session, xml, runtime, prop, msg.field, value) : undefined;
+            if (typed && 'error' in typed) {
+                void vscode.window.showWarningMessage(vscode.l10n.t('Qt Designer: {0}', typed.error));
+                return;
+            }
+            if (typed) {
+                edits.push({
+                    widget: xml, prop, kind: typed.kind, value: typed.value,
+                    attribute: runtime?.properties?.[prop]?.designerAttribute,
+                });
+                continue;
+            }
             if (typeof msg.field === 'string') {
                 const compound = this.compoundEdit(session, p, xml, prop, msg.field, value);
                 if (!compound) {
@@ -1643,7 +1888,6 @@ export class PreviewManager implements vscode.Disposable {
             }
             // x/y/width/height are derived from geometry, each one becomes a new rect
             const geo = geometryEditFor(xml, prop, value);
-            const runtime = session.output ? findWidget(session.output.root, p) : undefined;
             if (isUnwritableProp(runtime, prop, !!geo)) {
                 void vscode.window.showWarningMessage(vscode.l10n.t(
                     'Qt Designer: {0} is a read-only Qt property and cannot be stored in the .ui file',
@@ -1672,6 +1916,289 @@ export class PreviewManager implements vscode.Disposable {
                 vscode.l10n.t('Qt Designer: Failed to write the batch edit'));
         }
         this.log.appendLine(`[setPropMany] ${prop}=${value} x ${edits.length} widgets`);
+    }
+
+    private designerTargets(session: Session, paths: number[][], index = session.index): DesignerTarget[] {
+        const result: DesignerTarget[] = [];
+        if (!session.output) { return result; }
+        for (const p of paths) {
+            if (!Array.isArray(p) || !p.every(Number.isInteger)) { return []; }
+            const xml = this.uiWidgetFor(session, p, index);
+            const runtime = findWidget(session.output.root, p);
+            if (!xml || !runtime || xml.node.tag !== 'widget' || this.draftSpacerFor(session, p)) { return []; }
+            if (!result.some((t) => t.xml === xml)) { result.push({ xml, runtime }); }
+        }
+        return result;
+    }
+
+    private async editDesignerAction(session: Session, id: string, paths: number[][]): Promise<void> {
+        const { text, index, doc } = await this.freshIndex(session);
+        const targets = this.designerTargets(session, paths, index);
+        if (!targets.length || !designerMenuItems(targets).some((item) => item.id === id && item.enabled)) { return; }
+        if (id === DESIGNER_TOOL_TIP || id === DESIGNER_WHATS_THIS) {
+            const prop = id === DESIGNER_TOOL_TIP ? 'toolTip' : 'whatsThis';
+            await this.openRichTip(session, { paths, prop }, { text, index });
+            return;
+        }
+        const result = await runDesignerAction(id, text, index, targets);
+        if (!result || session.disposed) { return; }
+        if (result.error) { void vscode.window.showWarningMessage(result.error); return; }
+        if (result.text === undefined || result.text === text) { return; }
+        if (result.renamedTo && doc.getText() === text) {
+            await this.applyPropertyEdit(session, { path: paths[0], prop: 'objectName', kind: 'string',
+                widgetName: targets[0].xml.name, value: result.renamedTo });
+            return;
+        }
+        session.propsEpoch = (session.propsEpoch ?? 0) + 1;
+        session.fastRender = true;
+        await this.applyText(session, result.text, true, undefined, { baseText: text, allowTextResize: true });
+    }
+
+    private async openPalette(session: Session, msg: Record<string, unknown>): Promise<void> {
+        const p = msg.path;
+        if (!session.output || !Array.isArray(p) || !p.every(Number.isInteger)) { return; }
+        const { text, index } = await this.freshIndex(session);
+        const xml = this.uiWidgetFor(session, p, index), widget = findWidget(session.output.root, p);
+        if (!xml || !widget || (msg.widgetName !== undefined && msg.widgetName !== xml.name)) { return; }
+        const ctx = this.propContext(session, 1, []);
+        const row = buildPropRows(widget, xml, ctx).find(r => r.name === msg.prop && r.kind === 'palette' && !r.disabled);
+        if (!row) { return; }
+        const req = inspectorDialogRequest(row, { ...ctx, selectionCount: 1, widget, xml });
+        if (!req) { return; }
+        const token = randomNonce();
+        session.inspectorDialog = { token, type:'palette', name:row.name, prop:row.name, widgetName:xml.name,
+            paths:[p], base:text, sig:inspectorRowSig(row) };
+        this.post(session, { ...req.payload, type:'paletteDialog', token, name:xml.name, className:xml.cls,
+            value:xml.props.get(row.name)?.rawValue ?? '' });
+    }
+
+    private async savePalette(session: Session, msg: Record<string, unknown>): Promise<void> {
+        const draft = session.inspectorDialog;
+        if (!draft || draft.token !== msg.token || typeof msg.value !== 'string') { return; }
+        let ok = false;
+        try {
+            const { text, index } = await this.freshIndex(session);
+            const xml = this.uiWidgetFor(session, draft.paths[0], index);
+            if (!xml || session.inspectorDialog !== draft || inspectorDialogStale(draft, {text,widgetName:xml.name})) {
+                void vscode.window.showWarningMessage(vscode.l10n.t('The form changed. Reopen the palette editor before saving.')); return;
+            }
+            const existing = xml.props.get(draft.prop);
+            const result = draft.prop === 'palette' ? inspectorPaletteWrite(text, xml, msg.value)
+                : msg.value.trim() ? setWidgetProperty(text, xml, draft.prop, 'palette', msg.value)
+                : {text: existing ? resetProperty(text, existing.node) : text};
+            if (result.text === undefined) { return; }
+            if (result.text === text) { ok = true; }
+            else {
+                session.propsEpoch = (session.propsEpoch ?? 0) + 1; session.fastRender = true;
+                ok = await this.applyText(session, result.text, true, undefined, {baseText:text,allowTextResize:true});
+                if (ok) { draft.base = session.expectedText ?? result.text; }
+            }
+            if (ok && msg.close === true && session.inspectorDialog === draft) { session.inspectorDialog = undefined; }
+        } finally { this.post(session, {type:'paletteSaved',token:draft.token,ok}); }
+    }
+
+    private async structuredEdit(session: Session, paths: number[][], msg: Record<string, unknown>): Promise<boolean> {
+        if (typeof msg.prop !== 'string' || msg.layoutName !== undefined || msg.gridItem || !paths.length || !session.output) { return false; }
+        const prop = msg.prop, first = this.uiWidgetFor(session, paths[0]);
+        if (!first) { return false; }
+        const firstKind = this.propertyKindFor(findWidget(session.output.root, paths[0]), first, prop);
+        const field = typeof msg.field === 'string' ? msg.field : '';
+        const tr = firstKind === 'string' && ['tr:translatable','tr:comment','tr:extracomment','tr:id'].includes(field);
+        if (!isStructuredEditorKind(firstKind) && !(firstKind === 'font' && field) && !tr) { return false; }
+        const {text} = await this.freshIndex(session);
+        let next = text;
+        for (const p of paths) {
+            const xml = this.uiWidgetFor(session, p, this.parseDocument(session, next).index), widget = findWidget(session.output.root, p);
+            if (!xml || !widget || (msg.widgetName !== undefined && msg.widgetName !== xml.name) || isUnwritableProp(widget, prop, false)) { return true; }
+            const kind = this.propertyKindFor(widget, xml, prop), runtime = widget.properties?.[prop];
+            if (kind !== firstKind || runtime?.designerEnabled === false || runtime?.designerVisible === false) { return true; }
+            const value = String(msg.value ?? '');
+            let result: EditResult;
+            if (kind === 'font') {
+                result = applyFontField(next, xml, prop, field, value,
+                    compoundPropertyValues('font',runtime?.v ?? '',runtime?.parts,xml.props.get(prop)));
+            } else if (tr) {
+                const attr = field === 'tr:translatable' ? 'notr' : field.slice(3);
+                const attrValue = attr === 'notr' ? (value === 'false' ? 'true' : '') : value;
+                let node = xml.props.get(prop)?.node.children[0];
+                if (!node && !attrValue) { continue; }
+                if (!node) {
+                    const added = setWidgetProperty(next,xml,prop,'string',runtime?.v ?? '');
+                    if (added.text === undefined) { return true; }
+                    next = added.text; node = this.uiWidgetFor(session,p,this.parseDocument(session,next).index)?.props.get(prop)?.node.children[0];
+                }
+                if (node?.tag !== 'string') { return true; }
+                result = {text:attrValue ? setXmlNodeAttribute(next,node,attr,attrValue) : removeXmlNodeAttribute(next,node,attr)};
+            } else {
+                result = field ? applyStructuredFieldEdit(next,xml,prop,kind,field,value,runtime?.parts) : applyStructuredValueEdit(next,xml,prop,kind,value);
+            }
+            if (result.text === undefined) { if (result.error) { void vscode.window.showWarningMessage(result.error); } return true; }
+            next = result.text;
+        }
+        if (next !== text) {
+            session.propsEpoch = (session.propsEpoch ?? 0) + 1; session.fastRender = true;
+            await this.applyText(session,next,true,undefined,{baseText:text,allowTextResize:true});
+        }
+        return true;
+    }
+
+    private async openRichTip(
+        session: Session, msg: Record<string, unknown>, snapshot?: { text: string; index: UiIndex },
+    ): Promise<void> {
+        const prop = msg.prop;
+        const paths = Array.isArray(msg.paths) ? msg.paths : [msg.path];
+        if ((prop !== 'toolTip' && prop !== 'whatsThis') || !paths.length
+            || !paths.every(p => Array.isArray(p) && p.every(Number.isInteger))) { return; }
+        const { text, index } = snapshot ?? await this.freshIndex(session);
+        if (!session.output || session.disposed) { return; }
+        const names: string[] = [];
+        let value = '';
+        for (const p of paths) {
+            const xml = this.uiWidgetFor(session, p, index);
+            const runtime = findWidget(session.output.root, p)?.properties?.[prop];
+            if (!xml || !runtime || isReadOnlyProp(runtime, prop) || runtime.designerVisible === false
+                || runtime.designerEnabled === false || (msg.widgetName && msg.widgetName !== xml.name)) { return; }
+            if (!names.length) { value = xml.props.get(prop)?.value ?? runtime.v; }
+            names.push(xml.name);
+        }
+        const token = randomNonce();
+        session.tipDraft = { token, baseText: text, paths, names, prop };
+        this.post(session, { type: 'richTipDialog', token, name: prop, value });
+    }
+
+    private async saveRichTip(session: Session, msg: Record<string, unknown>): Promise<void> {
+        const draft = session.tipDraft;
+        if (!draft || draft.token !== msg.token || typeof msg.value !== 'string') { return; }
+        let ok = false;
+        try {
+            const { text, index } = await this.freshIndex(session);
+            if (session.tipDraft !== draft || text !== draft.baseText) { return; }
+            const edits: PropEdit[] = [];
+            for (const [i,p] of draft.paths.entries()) {
+                const widget = this.uiWidgetFor(session, p, index);
+                if (!widget || widget.name !== draft.names[i]) { return; }
+                const existing = widget.props.get(draft.prop);
+                if ((existing?.value ?? '') !== msg.value && !edits.some(e => e.widget === widget)) {
+                    edits.push({ widget, prop: draft.prop, kind: existing?.kind === 'cstring' ? 'cstring' : 'string', value: msg.value });
+                }
+            }
+            const result = applyPropEdits(text, edits);
+            if (result.text === undefined) { return; }
+            if (result.text !== text) {
+                session.propsEpoch = (session.propsEpoch ?? 0) + 1;
+                session.fastRender = true;
+            }
+            ok = await this.applyText(session, result.text, true, undefined, { baseText: text, allowTextResize: true });
+            if (ok && session.tipDraft === draft) { session.tipDraft = undefined; }
+        } finally { this.post(session, { type: 'richTipSaved', token: draft.token, ok }); }
+    }
+
+    private canEditSheet(session: Session, p: number[]): boolean {
+        const prop = session.output && findWidget(session.output.root, p)?.properties?.styleSheet;
+        return !!prop && !isReadOnlyProp(prop, 'styleSheet') && prop.designerVisible !== false && prop.designerEnabled !== false;
+    }
+
+    private async openStyleSheet(session: Session, p: number[]): Promise<void> {
+        if (!p.every(Number.isInteger) || !this.canEditSheet(session, p)) { return; }
+        const { text, index } = await this.freshIndex(session);
+        const xml = this.uiWidgetFor(session, p, index);
+        if (!xml || session.disposed) { return; }
+        const token = randomNonce();
+        session.styleDraft = { token, base: text, path: p, name: xml.name, bundles: new Map() };
+        this.post(session, { type: 'styleSheetDialog', token, name: xml.name,
+            value: xml.props.get('styleSheet')?.value ?? '', fonts: session.output?.catalogs?.fonts ?? [] });
+    }
+
+    private async saveStyleSheet(session: Session, msg: Record<string, unknown>): Promise<void> {
+        const draft = session.styleDraft;
+        if (!draft || draft.token !== msg.token || typeof msg.value !== 'string') { return; }
+        let ok = false;
+        try {
+            const { text, index } = await this.freshIndex(session);
+            if (session.styleDraft !== draft) { return; }
+            const xml = this.uiWidgetFor(session, draft.path, index);
+            if (!xml || xml.name !== draft.name || text !== draft.base) {
+                void vscode.window.showWarningMessage(vscode.l10n.t('The form changed. Reopen the style sheet editor before saving.'));
+                return;
+            }
+            const result = writeFormStyleSheet(text, xml, msg.value, path.dirname(session.docUri.fsPath), index.qrcIncludes, draft.bundles);
+            if (result.text === undefined) { return; }
+            if (result.text === text) { ok = true; }
+            else {
+                session.propsEpoch = (session.propsEpoch ?? 0) + 1;
+                session.fastRender = true;
+                ok = await this.applyText(session, result.text, true, undefined, { baseText: text, allowTextResize: true });
+                if (ok) { draft.base = session.expectedText ?? result.text; }
+            }
+            if (ok && msg.close === true && session.styleDraft === draft) { session.styleDraft = undefined; }
+        } finally { this.post(session, { type: 'styleSheetSaved', token: draft.token, ok }); }
+    }
+
+    private async choosePropertyImage(session: Session, msg: Record<string, unknown>): Promise<void> {
+        const { prop, kind } = msg;
+        const paths = Array.isArray(msg.paths) ? msg.paths : [msg.path];
+        if (typeof prop !== 'string' || (kind !== 'iconset' && kind !== 'pixmap') || !paths.length
+            || paths.some((target) => !Array.isArray(target) || !target.every(Number.isInteger))) { return; }
+
+        const { text, index } = await this.freshIndex(session);
+        const targets: { widget: UiWidget; name: string; attribute: boolean }[] = [];
+        for (const target of paths as number[][]) {
+            const xml = this.uiWidgetFor(session, target, index);
+            if (!xml || (typeof msg.widgetName === 'string' && msg.widgetName !== xml.name)) { return; }
+            const page = this.pageFor(session, target);
+            const pageField = page && pageFields(page.cls).find((field) => field.name === prop && field.kind === kind);
+            if (page && pageField?.attr) {
+                const widget = this.uiWidgetFor(session, page.path, index);
+                if (!widget || widget.parent !== xml.node) { return; }
+                targets.push({ widget, name: pageField.attr, attribute: true });
+                continue;
+            }
+            const runtime = session.output && findWidget(session.output.root, target)?.properties?.[prop];
+            if (isReadOnlyProp(runtime, prop) || runtime?.designerVisible === false || runtime?.designerEnabled === false
+                || (xml.props.get(prop)?.kind ?? (runtime && kindForType(runtime.t, false))) !== kind) { return; }
+            targets.push({ widget: xml, name: prop, attribute: false });
+        }
+
+        const field = msg.field ?? 'normaloff';
+        if (!isIconField(field) || (kind !== 'iconset' && msg.field !== undefined)
+            || (field === 'theme' && typeof msg.value !== 'string')) { return; }
+        const picked = typeof msg.value === 'string' ? { image: msg.value.trim(), qrc: undefined }
+            : await pickImage(session.docUri, index.qrcIncludes);
+        if (!picked || session.disposed) { return; }
+        await this.enqueue(session, async () => {
+            const current = await this.freshIndex(session);
+            if (session.disposed) { return; }
+            if (current.text !== text) {
+                void vscode.window.showWarningMessage(vscode.l10n.t('The form changed while choosing an image. Select the image again.'));
+                return;
+            }
+            const edits = targets.flatMap(({ widget, name, attribute }) => {
+                const existing = (attribute ? widget.attrs : widget.props).get(name);
+                if (kind === 'iconset' && !picked.image && !iconValues(existing)[field]) { return []; }
+                return [{ widget, prop: name, attribute, kind,
+                    value: imagePropertyValue(text, existing, kind, picked.image, field === 'theme' ? undefined : field,
+                        field === 'theme' ? picked.image : undefined) }];
+            });
+            if (!edits.length) { return; }
+            const result = applyPropEdits(text, edits);
+            if (result.text === undefined) {
+                if (result.error) { void vscode.window.showErrorMessage(result.error); }
+                return;
+            }
+            let updated = result.text;
+            const directory = path.dirname(session.docUri.fsPath);
+            const manifest = picked.qrc;
+            if (manifest && !index.qrcIncludes.some((include) =>
+                !path.relative(path.resolve(directory, include), manifest))) {
+                const root = parseXml(updated);
+                if (!root) { return; }
+                updated = includeUiResource(updated, root, relativeAssetPath(directory, manifest));
+            }
+            if (updated === text) { return; }
+            session.propsEpoch = (session.propsEpoch ?? 0) + 1;
+            session.fastRender = true;
+            await this.applyText(session, updated, true, undefined, { baseText: text, allowTextResize: true });
+        });
     }
 
     private async palettePreview(session: Session, cls: string,
@@ -2305,6 +2832,10 @@ export class PreviewManager implements vscode.Disposable {
                 enabled: !!items || !!this.itemMatrixFor(session, pathArr),
             },
         ];
+        if (tab === undefined && count <= 1 && this.canEditSheet(session, pathArr)) {
+            tasks.push({ id: 'editStyleSheet', label: vscode.l10n.t('Edit Style Sheet…'), enabled: true });
+        }
+        if (tab === undefined) { tasks.push(...designerMenuItems(this.designerTargets(session, selection))); }
         const page = count <= 1 ? this.pageContextFor(session, pathArr, tab) : undefined;
         const pages: MenuItem[] = page ? [
                 { id: 'appendPage', label: vscode.l10n.t('Add page at end'), enabled: true },
@@ -2952,14 +3483,14 @@ export class PreviewManager implements vscode.Disposable {
         if (typeof msg.name !== 'string' || !session.output) { return; }
         const { text, index } = await this.freshIndex(session);
         const edits = new Map<number, (source: string) => string>();
+        const context = this.propContext(session, targets.length, this.focusWidgetNames(session));
         for (const target of targets) {
             if (!Array.isArray(target) || this.draftSpacerFor(session, target)) { continue; }
             const xml = this.uiWidgetFor(session, target, index);
             const widget = findWidget(session.output.root, target);
             if (!xml || !widget || (typeof msg.widgetName === 'string' && xml.name !== msg.widgetName)) { continue; }
             const page = this.pageFor(session, target);
-            const row = [...buildGridItemRows(xml), ...buildLayoutRows(widget, xml), ...buildPropRows(widget, xml),
-                ...pagePropertyRows(page, index, widget)]
+            const row = this.propertyRowsFor(session, target, widget, xml, context)
                 .find((candidate) => candidate.name === msg.name && candidate.resettable);
             if (!row) { continue; }
             const prop = row.prop ?? row.name;
@@ -2986,7 +3517,10 @@ export class PreviewManager implements vscode.Disposable {
                 }
             } else {
                 const property = (widget.properties[prop]?.designerAttribute ? xml.attrs : xml.props).get(prop)?.node;
-                if (property) { edits.set(property.start, (source) => resetProperty(source, property, row.field)); }
+                // A sub-row of an all-or-nothing property (cursor / locale) resets the whole
+                // property: `resetProperty()` only removes `<font>` children and would keep
+                // the element, leaving the row unchanged.
+                if (property) { edits.set(property.start, (source) => resetProperty(source, property, inspectorResetField(row))); }
             }
         }
         let updated = text;
@@ -3066,6 +3600,16 @@ export class PreviewManager implements vscode.Disposable {
 
         const widget = session.output && findWidget(session.output.root, p);
         const editor = controlValueEditor(widget);
+        // Typed editors (cursor / locale, flags, numbers) validate the edit and hand back the
+        // complete property value. `undefined` means no editor owns it and the chain below decides.
+        if (await this.structuredEdit(session, [p], msg)) { return; }
+        const typed = msg.layoutName === undefined && !msg.gridItem && GEOMETRY_FIELDS[prop] === undefined
+            ? this.inspectorEditFor(session, xml, widget, prop, msg.field, value) : undefined;
+        if (typed && 'error' in typed) {
+            void vscode.window.showWarningMessage(vscode.l10n.t('Qt Designer: {0}', typed.error));
+            this.post(session, { type: 'propError', name: String(msg.name ?? ''), path: p, message: typed.error });
+            return;
+        }
         let result;
         const page = this.pageFor(session, p);
         const pageField = page && pageFields(page.cls).find((field) => field.name === prop);
@@ -3130,6 +3674,10 @@ export class PreviewManager implements vscode.Disposable {
             result = setWidgetProperty(text, xml, prop, 'enum', value);
         } else if (editor?.prop === prop) {
             result = setControlValue(text, xml, editor, value);
+        } else if (typed) {
+            if (isUnwritableProp(widget, prop, false) || widget?.properties?.[prop]?.designerEnabled === false) { return; }
+            result = widget?.properties?.[prop]?.designerAttribute ? setWidgetAttribute(text, xml, prop, typed.kind, typed.value)
+                : setWidgetProperty(text, xml, prop, typed.kind, typed.value);
         } else if (typeof msg.field === 'string') {
             // a stale panel can still offer a field of a READ-only property (sizeHint.width)
             const edit = isUnwritableProp(widget, prop, false)
@@ -3225,7 +3773,8 @@ export class PreviewManager implements vscode.Disposable {
             'Close',
             'Common properties',
             'Dynamic properties',
-            'No property matches', 'Increase value', 'Decrease value', 'Reset {0}',
+            'No property matches', 'Increase value', 'Decrease value', 'Reset {0}', 'Choose image for {0}',
+            'Edit Style Sheet…', 'Resource not found in the preview: {0}. Check the path or include its resource bundle.',
             'Rendered gap between items: {0} px',
             'Free space inside vertical margins (top / bottom): {0} / {1} px',
             'Free space inside horizontal margins (left / right): {0} / {1} px',
@@ -3243,7 +3792,7 @@ export class PreviewManager implements vscode.Disposable {
             'Enter to save · Esc to cancel',
             'Script error: {0}',
         ];
-        const l10n: Record<string, string> = {};
+        const l10n: Record<string, string> = { ...vscode.l10n.bundle };
         for (const k of L10N_KEYS) { l10n[k] = vscode.l10n.t(k); }
 
         // The webview of a custom editor may read the extension's own folder (official example)
@@ -3264,6 +3813,10 @@ export class PreviewManager implements vscode.Disposable {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: ${webview.cspSource}; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${media('preview.css')}">
+<link rel="stylesheet" href="${media('styleSheetEditor.css')}">
+<link rel="stylesheet" href="${media('richTipEditor.css')}">
+<link rel="stylesheet" href="${media('textEditorDialog.css')}">
+${INSPECTOR_WEBVIEW.styles.map(f => `<link rel="stylesheet" href="${media(f)}">`).join('\n')}
 <title>Qt Designer</title>
 </head>
 <body${canvas ? ` style="--qtui-canvas:${canvas}"` : ''}>
@@ -3360,6 +3913,9 @@ ${paletteHtml()}
   <div id="status" role="status"></div>
   <script nonce="${nonce}">window.__qtuiL10n = ${JSON.stringify(l10n).replace(/</g, '\\u003c')};</script>
   <script nonce="${nonce}" src="${media('tree.js')}"></script>
+  <script nonce="${nonce}" src="${media('styleSheetEditor.js')}"></script>
+  <script nonce="${nonce}" src="${media('richTipEditor.js')}"></script>
+  ${INSPECTOR_WEBVIEW.scripts.map(f => `<script nonce="${nonce}" src="${media(f)}"></script>`).join('\n')}
   <script nonce="${nonce}" src="${media('client.js')}"></script>
 </body>
 </html>`;
@@ -3722,14 +4278,15 @@ function pagePropertyRows(page: { cls: string; widget: UiWidget } | undefined, i
         ];
     }
     if (!page) { return []; }
-    return pageFields(page.cls).map(({ name, attr, kind }) => {
+    return pageFields(page.cls).flatMap(({ name, attr, kind }) => {
         const property = attr ? page.widget.attrs.get(attr) : undefined;
-        return {
+        const row: PropRow = {
             name, prop: name, kind, type: kind, declaringClass: page.cls,
             value: attr ? property?.rawValue ?? property?.value ?? '' : page.widget.name, editable: true,
             multiline: STRUCTURED_KINDS.has(kind),
             modified: !!property, resettable: !!property,
         };
+        return kind === 'iconset' ? iconPropertyRows(row, property) : [row];
     });
 }
 

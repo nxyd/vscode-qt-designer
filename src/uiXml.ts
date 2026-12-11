@@ -370,8 +370,27 @@ export function indexUi(root: XmlNode | null, source?: string): UiIndex {
 // --------------------------------------------------------------------- editing
 
 export const STRUCTURED_KINDS = new Set([
-    'iconset', 'pixmap', 'palette', 'cursorShape', 'cursor', 'locale', 'brush', 'url', 'rectf', 'stringlist',
+    'iconset', 'pixmap', 'palette', 'cursorShape', 'cursor', 'locale', 'brush', 'color', 'url', 'rectf', 'pointf', 'sizef', 'char', 'stringlist',
 ]);
+
+export const ICON_FIELDS = {
+    theme: 'Theme', normaloff: 'Normal Off', normalon: 'Normal On', disabledoff: 'Disabled Off', disabledon: 'Disabled On',
+    activeoff: 'Active Off', activeon: 'Active On', selectedoff: 'Selected Off', selectedon: 'Selected On',
+} as const;
+export type IconField = keyof typeof ICON_FIELDS;
+export type IconState = Exclude<IconField, 'theme'>;
+export function isIconField(field: unknown): field is IconField {
+    return typeof field === 'string' && Object.prototype.hasOwnProperty.call(ICON_FIELDS, field);
+}
+function iconFieldValue(node: XmlNode | undefined, field: IconField): string {
+    if (field === 'theme') { return node?.attrs.theme ?? ''; }
+    return node?.children.find((child) => child.tag === field)?.text.trim()
+        ?? (field === 'normaloff' ? node?.text.trim() ?? '' : '');
+}
+export function iconValues(prop?: UiProp): Record<IconField, string> {
+    const node = prop?.node.children[0];
+    return Object.fromEntries(Object.keys(ICON_FIELDS).filter(isIconField).map((f) => [f, iconFieldValue(node, f)])) as Record<IconField, string>;
+}
 
 export function qrcEntries(source: string): { file: string; resource: string }[] {
     const root = parseXml(source);
@@ -384,6 +403,31 @@ export function qrcEntries(source: string): { file: string; resource: string }[]
             const resource = posix.normalize(('/' + (group.attrs.prefix ?? '') + '/' + alias).replace(/\\/g, '/'));
             return [{ file, resource: ':' + resource }];
         }));
+}
+
+export function imagePropertyValue(source: string, existing: UiProp | undefined, kind: 'iconset' | 'pixmap',
+    image: string, state: IconState = 'normaloff', theme?: string): string {
+    if (kind === 'pixmap') { return `<pixmap>${escapeXml(image)}</pixmap>`; }
+    const node = existing?.node.children[0];
+    const attrs = { ...node?.attrs };
+    const children = node?.children.map((child) => ({ tag: child.tag, xml: source.slice(child.start, child.end) })) ?? [];
+    // The old icon format stores Normal Off as the text of <iconset>.
+    if (node?.text.trim() && !children.some((child) => child.tag === 'normaloff')) {
+        children.unshift({ tag: 'normaloff', xml: `<normaloff>${escapeXml(node.text.trim())}</normaloff>` });
+    }
+    if (theme !== undefined) {
+        if (theme) { attrs.theme = theme; }
+        else { delete attrs.theme; }
+    } else {
+        const entry = { tag: state, xml: `<${state}>${escapeXml(image)}</${state}>` };
+        const at = children.findIndex((child) => child.tag === state);
+        if (!image) { if (at >= 0) { children.splice(at, 1); } }
+        else if (at < 0) { children.push(entry); }
+        else { children[at] = entry; }
+        if (state === 'normaloff') { delete attrs.resource; }
+    }
+    const attributes = Object.entries(attrs).map(([key, value]) => ` ${key}="${escapeXmlAttribute(value)}"`).join('');
+    return `<iconset${attributes}>${children.map((child) => child.xml).join('')}</iconset>`;
 }
 
 export function includeUiResource(source: string, root: XmlNode, location: string): string {
@@ -401,7 +445,7 @@ export function includeUiResource(source: string, root: XmlNode, location: strin
 
 const SUPPORTED_KINDS = new Set([
     'string', 'cstring', 'number', 'double', 'bool', 'enum', 'set',
-    'size', 'point', 'rect', 'uint', 'longlong', 'date', 'time', 'datetime',
+    'size', 'point', 'rect', 'uint', 'longlong', 'ulonglong', 'float', 'date', 'time', 'datetime',
 ]);
 
 export function isEditableKind(kind: string): boolean {
@@ -418,9 +462,13 @@ function structuredValue(kind: string, raw: string): string | undefined {
         }
         return undefined;
     }
-    if (/<[!?]/.test(value)) { return undefined; }
+    // Preserve XML comments from authored complex brushes/lists, but never allow declarations or processing instructions.
+    if (/<[!?]/.test(value.replace(/<!--[\s\S]*?-->/g, ''))) { return undefined; }
     const root = parseXml(value, true);
-    return root?.tag === kind && root.start === 0 && root.end === value.length ? value : undefined;
+    if (root?.tag !== kind || root.start !== 0 || root.end !== value.length) { return undefined; }
+    if (kind === 'cursorShape' && (root.children.length || Object.keys(root.attrs).length || !/^[A-Za-z]+Cursor$/.test(root.text.trim()))) { return undefined; }
+    if (kind === 'locale' && (root.children.length || root.text.trim() || !root.attrs.language)) { return undefined; }
+    return value;
 }
 
 /** Strip the leading indent of a fragment (the insertion point already carries it) */
@@ -441,6 +489,9 @@ function renderPropertyXml(
 ): string {
     const inner = indent + ' ';
     const v = rawValue;
+    if (name === 'styleSheet' && kind === 'string' && tag === 'property') {
+        return `${indent}<property name="styleSheet">\n${inner}<string notr="true">${escapeXml(v)}</string>\n${indent}</property>`;
+    }
     if (STRUCTURED_KINDS.has(kind)) {
         return `${indent}<${tag} name="${name}">\n${inner}${structuredValue(kind, v)}\n${indent}</${tag}>`;
     }
@@ -555,9 +606,11 @@ export function setWidgetProperty(
         // add it again - otherwise every write doubles the indent and the file explodes.
         const replacement = stripLeadingIndent(
             renderPropertyXml(propName, kind, value, indent), indent);
-        const before = source.slice(0, existing.node.start);
-        const after = source.slice(existing.node.end);
-        return { text: before + replacement + after };
+        // A dynamic property can carry stdset="0". Its value changes, not the setter strategy.
+        const outer = existing.node.openEnd < existing.node.end ? source.slice(existing.node.start, existing.node.openEnd)
+            : replacement.slice(0, replacement.indexOf('>') + 1);
+        return { text: source.slice(0, existing.node.start) + outer + replacement.slice(replacement.indexOf('>') + 1)
+            + source.slice(existing.node.end) };
     }
 
     const indent = indentOf(source, widget.node.start) + ' ';

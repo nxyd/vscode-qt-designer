@@ -26,6 +26,11 @@ export interface HelperProp {
     enum?: string[];
     /** Flag value (Qt::Alignment and friends, `|`-combined); written back as <set> */
     flag?: boolean;
+    /** QMetaEnum masks keyed by the same scoped tokens as enum; serialized once per schema. */
+    enumValues?: Record<string, number>;
+    flagBits?: number;
+    palette?: Record<string, Record<string, number>>;
+    superPalette?: Record<string, Record<string, number>>;
     /** False when Qt declares the property READ-only (no setter): the .ui cannot store it */
     w?: boolean;
     designerVisible?: boolean;
@@ -109,7 +114,15 @@ export interface HelperWidget {
     page?: number;
 }
 
+export interface PropertyCatalogs {
+    fonts: string[];
+    locales?: import('./cursorLocale').LocaleCatalog;
+}
+
 export interface RenderOutput {
+    /** Cached once per native kit; never part of the canvas payload. */
+    catalogs?: PropertyCatalogs;
+    paletteRecords?: import('./paletteEditor').PaletteBrush[];
     ok: boolean;
     error?: string;
     size: { w: number; h: number };
@@ -121,6 +134,7 @@ export interface RenderOutput {
     dragImageSizes?: Record<string, { w: number; h: number }>;
     style: string;
     availableStyles?: string[];
+    missingImageResources?: string[];
     /** Font that is actually in effect ("family,size") */
     font?: string;
     /** Whether a global style sheet was applied */
@@ -130,7 +144,8 @@ export interface RenderOutput {
     elapsedMs: number;
 }
 
-function expandPropertySchemas(root: HelperWidget, schemas: Record<string, (Partial<HelperProp> | null)[]>): void {
+type PaletteTable = NonNullable<HelperProp['palette']>;
+function expandPropertySchemas(root: HelperWidget, schemas: Record<string, (Partial<HelperProp> | null)[]>, tables: PaletteTable[] = []): void {
     const pending = [root];
     while (pending.length) {
         const widget = pending.pop()!;
@@ -138,6 +153,9 @@ function expandPropertySchemas(root: HelperWidget, schemas: Record<string, (Part
         if (schema) {
             for (const value of Object.values(widget.properties)) {
                 if (!value.t && value.i !== undefined) { Object.assign(value, schema[value.i]); }
+                const wire = value as HelperProp & {paletteId?: number; superPaletteId?: number};
+                if (wire.paletteId !== undefined) { value.palette = tables[wire.paletteId]; delete wire.paletteId; }
+                if (wire.superPaletteId !== undefined) { value.superPalette = tables[wire.superPaletteId]; delete wire.superPaletteId; }
             }
         }
         if (widget.children) { pending.push(...widget.children); }
@@ -311,6 +329,23 @@ export class Renderer {
         private readonly storageDir: string,
         private readonly log: vscode.OutputChannel,
     ) { }
+
+    private catalogCache?: { helper: string; result: Promise<PropertyCatalogs> };
+
+    private catalogsFor(helper: string, bins: string): Promise<PropertyCatalogs> {
+        if (this.catalogCache?.helper === helper) { return this.catalogCache.result; }
+        const result = exec(helper, ['--property-catalogs'], undefined, 20000, withQtRuntime(bins)).then((res) => {
+            if (res.code !== 0) { throw new Error(res.stderr || `exit ${res.code}`); }
+            const catalog = JSON.parse(res.stdout) as PropertyCatalogs;
+            if (!Array.isArray(catalog.fonts)) { throw new Error('Missing native font catalog'); }
+            return catalog;
+        }).catch((error) => {
+            this.log.appendLine(`[properties] Could not read Qt property choices: ${String(error)}`);
+            return { fonts: [] };
+        });
+        this.catalogCache = { helper, result };
+        return result;
+    }
 
     private lastPrune = 0;
     private readonly activeUiFiles = new Map<string, number>();
@@ -657,6 +692,7 @@ export class Renderer {
         try {
             const parsed = JSON.parse(res.stdout) as RenderOutput & {
                 propertySchemas?: Record<string, (Partial<HelperProp> | null)[]>;
+                paletteTables?: PaletteTable[];
             };
             if (!parsed.ok) {
                 return {
@@ -667,8 +703,12 @@ export class Renderer {
                 };
             }
             if (parsed.propertySchemas) {
-                expandPropertySchemas(parsed.root, parsed.propertySchemas);
+                expandPropertySchemas(parsed.root, parsed.propertySchemas, parsed.paletteTables);
                 delete parsed.propertySchemas;
+                delete parsed.paletteTables;
+            }
+            if (opts?.tree !== false && !opts?.spriteOnly) {
+                parsed.catalogs = await this.catalogsFor(build.helper, build.qt.bins);
             }
             parsed.elapsedMs = Date.now() - started;
             return parsed;

@@ -183,6 +183,7 @@ const vscodeStub = {
     Selection,
     WorkspaceEdit,
     Uri,
+    QuickPickItemKind: { Separator: -1, Default: 0 },
     RelativePattern: class {
         constructor(folder, pattern) { this.folder = folder; this.pattern = pattern; }
     },
@@ -2142,6 +2143,23 @@ async function main() {
         const table2 = find('table2');
         const prop = 'horizontalHeaderVisible';
         const row = (rows, name) => rows.find((p) => p.name === name);
+        const rowOf = async (target, name) => row(await select(target), name);
+        // Qt answers a property read asynchronously and render() is serialized: while a render is
+        // busy a refresh only queues and returns early, so a select fired right after it still
+        // reads the previous run state. Poll the observed value with a bounded wait instead of
+        // sleeping a fixed time.
+        const waitFor = async (read, accept) => {
+            let seen = await read();
+            for (let i = 0; i < 200 && !accept(seen); i++) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+                seen = await read();
+            }
+            return seen;
+        };
+        const settle = async (read, accept) => {
+            await view._receive({ type: 'refresh' });
+            return waitFor(read, accept);
+        };
         const header = row(await select(table1), prop);
         check('table header exposes the native visibility in the Header group',
             header?.value === 'true' && header.editable && header.declaringClass === 'Header');
@@ -2149,29 +2167,34 @@ async function main() {
         await view._receive({ type: 'setPropMany', paths: [table1, table2], prop, kind: 'bool', value: 'false' });
         check('batch header edit writes Qt UI attributes',
             ['table1', 'table2'].every((name) => current().widgets.get(name)?.[0].attrs.get(prop)?.value === 'false'));
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        await view._receive({ type: 'refresh' });
-        const hidden = row(await select(table1), prop);
+        // Qt applies the edit and re-renders asynchronously: wait (bounded) for the value the
+        // inspector actually reports instead of sleeping a fixed time and reading stale state.
+        const hidden = await settle(() => rowOf(table1, prop), (r) => r?.value === 'false' && !!r.resettable);
         check('edited header visibility comes back from Qt and can be reset', hidden?.value === 'false' && hidden.resettable);
         await view._receive({ type: 'resetProp', path: table1, name: prop });
         check('header reset removes only the selected view attribute', !current().widgets.get('table1')?.[0].attrs.has(prop)
             && current().widgets.get('table2')?.[0].attrs.has(prop));
         const label = find('label1');
-        check('Label buddy is available before it is authored', row(await select(label), 'buddy')?.kind === 'cstring');
+        const buddyRow = await waitFor(() => rowOf(label, 'buddy'), (r) => r?.kind === 'cstring');
+        check('Label buddy is available before it is authored', buddyRow?.kind === 'cstring');
         await view._receive({ type: 'setProp', path: label, prop: 'buddy', kind: 'cstring', value: 'input1' });
         check('Label buddy writes a native Qt reference', current().widgets.get('label1')?.[0].props.get('buddy')?.value === 'input1');
         const key = find('key1');
         const button = find('button1');
+        const keyRow = await waitFor(() => rowOf(key, 'keySequence'), (r) => !!r?.editable);
+        const shortcutRow = await waitFor(() => rowOf(button, 'shortcut'), (r) => !!r?.editable);
         check('Designer key sequences can be edited through their portable string representation',
-            row(await select(key), 'keySequence')?.editable && row(await select(button), 'shortcut')?.editable);
+            !!keyRow?.editable && !!shortcutRow?.editable);
         await view._receive({ type: 'setProp', path: key, prop: 'keySequence', kind: 'string', value: 'Ctrl+K, Ctrl+C' });
         await view._receive({ type: 'setProp', path: button, prop: 'shortcut', kind: 'string', value: 'Alt+T' });
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        await view._receive({ type: 'refresh' });
-        check('Label buddy resolves to the target after loading', row(await select(label), 'buddy')?.value === 'input1');
+        const buddyBack = await settle(() => rowOf(label, 'buddy'), (r) => r?.value === 'input1');
+        check('Label buddy resolves to the target after loading', buddyBack?.value === 'input1');
+        const strokes = await settle(async () => ({
+            key: row(await select(key), 'keySequence')?.value,
+            shortcut: row(await select(button), 'shortcut')?.value,
+        }), (v) => v.key === 'Ctrl+K, Ctrl+C' && v.shortcut === 'Alt+T');
         check('Qt reloads the multi-stroke key sequence and button shortcut',
-            row(await select(key), 'keySequence')?.value === 'Ctrl+K, Ctrl+C'
-            && row(await select(button), 'shortcut')?.value === 'Alt+T');
+            strokes.key === 'Ctrl+K, Ctrl+C' && strokes.shortcut === 'Alt+T');
         view.dispose();
     }
 
@@ -2491,7 +2514,9 @@ async function main() {
     const emptyButtons = dropPanel._msgs.findLast((m) => m.type === 'select')?.payload.props
         .find((row) => row.name === 'standardButtons');
     check('an existing empty button box can be repaired from standardButtons',
-        !!emptyBox && emptyButtons?.value === '' && emptyButtons?.options.includes(uiXml.DEFAULT_DIALOG_BUTTONS));
+        !!emptyBox && !!emptyButtons?.expandable && ['Ok','Cancel'].every((key) =>
+            dropPanel._msgs.findLast((m) => m.type === 'select').payload.props.some((r) => r.parent === 'standardButtons'
+                && r.field === 'QDialogButtonBox::' + key && r.kind === 'bool' && r.editable)));
     const previewBefore = docTexts.get(dropUi);
     await dropPanel._receive({ type: 'palettePreview', cls: 'QSlider', request: 10 });
     const preview = dropPanel._msgs.findLast((m) => m.type === 'palettePreview' && m.request === 10);
@@ -3056,6 +3081,7 @@ async function main() {
         if (checkBox) { await stylePanel._receive({ type: 'select', path: checkBox.path }); }
         const sheet = stylePanel._msgs.findLast((m) => m.type === 'select')?.payload.props.find((row) => row.name === 'styleSheet');
         check('scoped preview QSS does not appear as a widget-local property', sheet?.value === '' && !sheet.modified);
+        check('the styleSheet row does not expose a separate XML block', sheet && sheet.declared === undefined);
         fs.writeFileSync(picture, orangeIndicator, 'base64');
         await stylePanel._receive({ type: 'refresh' });
         check('QSS indicator pixels update when the discovered resource changes', !!image() && image() !== first);
@@ -3065,6 +3091,126 @@ async function main() {
         await stylePanel._receive({ type: 'refresh' });
         check('turning discovery off drops previously discovered QSS resources',
             image() === withoutResources && workspaceScans === scansAfterQss);
+        const originalPick = vscodeStub.window.showQuickPick;
+        const originalFolder = vscodeStub.workspace.getWorkspaceFolder;
+        try {
+            vscodeStub.workspace.getWorkspaceFolder = () => vscodeStub.workspace.workspaceFolders[0];
+            // A second bundle with the same alias must be identified by its own manifest.
+            const duplicate = path.join(storageDir, 'alternate.qrc');
+            fs.copyFileSync(manifest, duplicate);
+            exposedManifests = [duplicate, manifest];
+            const pickGroups = [];
+            config['qtDesigner.extraRcc'] = ['alternate.qrc'];
+            vscodeStub.window.showQuickPick = async (items) => {
+                pickGroups.push(items);
+                return items.find((i) => i.source === 'resource'); // cancel the resource list
+            };
+            await stylePanel._receive({ type: 'chooseImage', path: checkBox.path, prop: 'icon', kind: 'iconset' });
+            check('cancelling shows configured resources without searching or importing',
+                workspaceScans === scansAfterQss && !docTexts.has(fixture)
+                && pickGroups.at(-1).some((i) => i.label === 'Configured preview resources')
+                && pickGroups.at(-1).some((i) => i.description === 'alternate.qrc'));
+            config['qtDesigner.extraRcc'] = [];
+            vscodeStub.window.showQuickPick = async (items) => {
+                pickGroups.push(items);
+                return items.find((i) => i.source === 'resource') ?? items.find((i) => i.description === 'app-resources.qrc')
+                    ?? items.find((i) => i.action === 'search');
+            };
+            await stylePanel._receive({ type: 'chooseImage', path: checkBox.path, prop: 'icon', kind: 'iconset' });
+            const result = docTexts.get(fixture) ?? '';
+            check('choosing a workspace icon writes its Qt path and imports its manifest',
+                result.includes('<normaloff>:/app/indicator.png</normaloff>')
+                && result.includes('<include location="app-resources.qrc"/>'));
+            const change = (field, value) => stylePanel._receive({ type: 'chooseImage', path: checkBox.path,
+                prop: 'icon', kind: 'iconset', field, value });
+            await change('theme', 'edit-copy');
+            await change('disabledon', undefined);
+            check('workspace search lists both sources of the same alias; linked picks need no further scan',
+                workspaceScans === scansAfterQss + 1 && pickGroups.some((items) =>
+                    items.filter((i) => i.label === ':/app/indicator.png').map((i) => i.description).join(',')
+                        === 'alternate.qrc,app-resources.qrc')
+                && pickGroups.at(-1).some((i) => i.label === 'Referenced by this form'));
+            // Wait for the post-render property update, not the snapshot from before the XML edits.
+            const latestRows = () => stylePanel._msgs.findLast((m) => m.type === 'select').payload.props;
+            for (let i = 0; i < 200 && !latestRows().some((r) => r.name === 'icon.disabledon' && r.value); i++) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            const rows = latestRows();
+            const fields = rows.filter((r) => r.parent === 'icon');
+            check('icon expands to Theme and eight mode/state properties in Designer order',
+                rows.find((r) => r.name === 'icon')?.expandable && fields.map((r) => r.field).join(',') ===
+                'theme,normaloff,normalon,disabledoff,disabledon,activeoff,activeon,selectedoff,selectedon');
+            check('only explicit icon subproperties are marked for reset', fields.filter((r) => r.resettable)
+                .map((r) => r.field).join(',') === 'theme,normaloff,disabledon');
+            await change('disabledon', '');
+            const cleared = docTexts.get(fixture);
+            check('resetting Disabled On preserves Theme and Normal Off', !cleared.includes('<disabledon>')
+                && cleared.includes('theme="edit-copy"') && cleared.includes('<normaloff>:/app/indicator.png</normaloff>'));
+
+            const openSheet = async () => {
+                await stylePanel._receive({ type: 'menuAction', id: 'editStyleSheet', path: checkBox.path, paths: [checkBox.path] });
+                return stylePanel._msgs.findLast((m) => m.type === 'styleSheetDialog');
+            };
+            await stylePanel._receive({ type: 'contextMenu', path: checkBox.path, paths: [checkBox.path] });
+            const actionIds = stylePanel._msgs.findLast((m) => m.type === 'menu').items.map((i) => i.id);
+            check('a QWidget context menu offers Designer common actions alongside the local style editor',
+                ['designer:objectName', 'designer:toolTip', 'designer:whatsThis', 'designer:sizeConstraints', 'editStyleSheet']
+                    .every((id) => actionIds.includes(id)));
+            for (const prop of ['toolTip', 'whatsThis']) {
+                const previous = docTexts.get(fixture);
+                await stylePanel._receive({ type: 'menuAction', id: 'designer:' + prop, path: checkBox.path, paths: [checkBox.path] });
+                const menuDraft = stylePanel._msgs.findLast((m) => m.type === 'richTipDialog');
+                check('the menu opens a rich text editor for ' + prop, menuDraft?.name === prop && !!menuDraft.token);
+                const value = '<p>Menu <b>' + prop + '</b></p>';
+                await stylePanel._receive({ type: 'saveRichTip', token: menuDraft?.token, value });
+                check('saving from the menu writes rich text for ' + prop,
+                    docTexts.get(fixture).includes('&lt;p&gt;Menu &lt;b&gt;' + prop + '&lt;/b&gt;&lt;/p&gt;')
+                    && docTexts.get(fixture) !== previous);
+                await stylePanel._receive({ type: 'openRichTip', path: checkBox.path, prop });
+                const inspectorDraft = stylePanel._msgs.findLast((m) => m.type === 'richTipDialog');
+                check('the inspector opens the same editor with the saved ' + prop,
+                    inspectorDraft?.name === prop && inspectorDraft?.value === value && inspectorDraft?.token !== menuDraft?.token);
+                const saved = docTexts.get(fixture);
+                await stylePanel._receive({ type: 'closeRichTip', token: inspectorDraft?.token });
+                await stylePanel._receive({ type: 'saveRichTip', token: inspectorDraft?.token, value: 'discarded' });
+                check('closing the rich text editor discards changes to ' + prop, docTexts.get(fixture) === saved);
+            }
+            const beforeDraft = docTexts.get(fixture);
+            const draft = await openSheet();
+            check('the style editor opens on widget-local QSS, not global QSS', draft?.name === 'check' && draft.value === '');
+            const sheetManifest = path.join(storageDir, 'sheet.qrc');
+            fs.writeFileSync(sheetManifest, '<RCC><qresource prefix="/sheet"><file>indicator.png</file></qresource></RCC>');
+            exposedManifests = [sheetManifest];
+            vscodeStub.window.showQuickPick = async (items) => items.find((i) => i.action === 'search')
+                ?? items.find((i) => i.description === 'sheet.qrc');
+            await stylePanel._receive({ type: 'styleSheetResource', token: draft.token });
+            const resource = stylePanel._msgs.findLast((m) => m.type === 'styleSheetResourceResult');
+            check('browsing a stylesheet resource does not change the .ui', resource.path === ':/sheet/indicator.png'
+                && docTexts.get(fixture) === beforeDraft);
+            const localQss = `QCheckBox {\n  background-image: url("${resource.path}");\n}`;
+            await stylePanel._receive({ type: 'saveStyleSheet', token: draft.token, value: localQss, close: false });
+            const applied = docTexts.get(fixture);
+            check('Apply writes the local QSS and used resource together', applied.includes('<include location="sheet.qrc"/>')
+                && applied.includes('<string notr="true">' + localQss) && config['qtDesigner.styleSheet'].includes('QCheckBox::indicator'));
+            await stylePanel._receive({ type: 'refresh' });
+            await stylePanel._receive({ type: 'select', path: checkBox.path });
+            const localSheet = latestRows().find((r) => r.name === 'styleSheet');
+            check('a multiline local styleSheet stays in one row without a duplicate XML block',
+                localSheet?.modified && !localSheet.multiline && localSheet.declared === undefined);
+            await stylePanel._receive({ type: 'closeStyleSheet', token: draft.token });
+            await stylePanel._receive({ type: 'saveStyleSheet', token: draft.token, value: 'ignored', close: true });
+            check('a dismissed editor cannot overwrite the last Apply', docTexts.get(fixture) === applied);
+            const reopened = await openSheet();
+            await change('theme', 'edit-paste');
+            const intervening = docTexts.get(fixture);
+            await stylePanel._receive({ type: 'saveStyleSheet', token: reopened.token, value: 'color: red;', close: true });
+            check('stale stylesheet drafts cannot overwrite an intervening edit', docTexts.get(fixture) === intervening
+                && stylePanel._msgs.findLast((m) => m.type === 'styleSheetSaved')?.ok === false);
+        } finally {
+            vscodeStub.window.showQuickPick = originalPick;
+            if (originalFolder) { vscodeStub.workspace.getWorkspaceFolder = originalFolder; }
+            else { delete vscodeStub.workspace.getWorkspaceFolder; }
+        }
         stylePanel.dispose();
         config['qtDesigner.styleSheet'] = '';
         vscodeStub.workspace.workspaceFolders = folders;
@@ -3117,6 +3263,7 @@ async function main() {
         rccPanel.dispose();
     }
 
+    await require('./inspector-roundtrip')({ openUi, storageDir, docTexts });
     const beforeBuilds = logs.filter((entry) => entry.includes('[toolchain] build finished')).length;
     await commands['qtui.rebuildHelper']();
     check('rebuild runs the native compiler even when there is already a built helper',

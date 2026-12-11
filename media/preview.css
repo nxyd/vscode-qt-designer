@@ -1021,6 +1021,26 @@ main.inspector-auto-hide { display: flex; }
 
 .prop-row input[type="checkbox"] { justify-self: start; }
 
+.prop-image-editor {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 24px;
+    gap: 3px;
+    align-items: center;
+}
+
+.prop-image-choose {
+    height: 24px;
+    border: 1px solid var(--vscode-button-border, transparent);
+    border-radius: 3px;
+    background: var(--vscode-button-secondaryBackground, #3a3d41);
+    color: var(--vscode-button-secondaryForeground, #ccc);
+    cursor: pointer;
+}
+
+.prop-image-choose:hover {
+    background: var(--vscode-button-secondaryHoverBackground, #45494e);
+}
+
 .prop-with-stepper { position: relative; }
 .prop-with-stepper input[type="number"] { appearance: textfield; padding-inline-end: 25px; }
 .prop-with-stepper input::-webkit-inner-spin-button,
@@ -1067,6 +1087,12 @@ main.inspector-auto-hide { display: flex; }
     color: var(--vscode-descriptionForeground, #888);
     margin-top: -2px;
     padding-bottom: 2px;
+}
+.qtui-keys { box-sizing: border-box; min-width: 0; cursor: text; }
+.prop-resource-hint {
+    grid-column: 2 / -1;
+    font-size: 11px;
+    color: var(--vscode-editorWarning-foreground, var(--vscode-descriptionForeground));
 }
 
 /* ------------------------------------------------ 列表控件的选项（<item>） */

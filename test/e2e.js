@@ -428,15 +428,16 @@ async function main() {
         String(c.ids.props.children.length));
     check('the property table names the current widget', /btn_ok_/.test(c.ids.propFor.textContent),
         c.ids.propFor.textContent);
-    const textGroup = c.ids.props.children.find((group) => group.tagName === 'DETAILS'
-        && group.children.some((row) => row.children.some((x) => x.textContent === 'text')));
+    const findRow = (node, name) => node.classList.contains('prop-row') && node.children[0]?.textContent === name
+        ? node : node.children.map((child) => findRow(child,name)).find(Boolean);
+    const textGroup = c.ids.props.children.find((group) => group.tagName === 'DETAILS' && findRow(group,'text'));
     check('property groups are expanded by default', textGroup?.open === true);
     const font = c.ids.props.children.flatMap((g) => g.children).find((p) =>
         p.classList.contains('prop-compound') && p.children[0]?.textContent.startsWith('font'));
     check('the font fields are collapsed by default', font?.open === false);
     font?.children[0].dispatch('click');
     check('the font fields can be expanded', font?.open === true);
-    const textRow = textGroup?.children.find((row) => row.children.some((x) => x.textContent === 'text'));
+    const textRow = textGroup && findRow(textGroup,'text');
     check('the property table has a text row', !!textRow);
     if (textRow) {
         const inp = textRow.children.find((x) => x.tagName === 'INPUT');

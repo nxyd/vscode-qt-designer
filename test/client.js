@@ -371,6 +371,59 @@ const groupedProps = {
         ],
     },
 };
+{
+    const icon = { name: 'icon', type: 'QIcon', kind: 'iconset', value: '', editable: true, expandable: true };
+    const child = { ...icon, name: 'icon.disabledon', prop: 'icon', parent: 'icon', field: 'disabledon',
+        label: 'Disabled On', expandable: false, resettable: true, value: 'disabled.png' };
+    sendToClient({ type: 'select', payload: { ...groupedProps.payload, props: [icon, child] } });
+    const group = compoundRows()[0];
+    ok('icon states start collapsed', group && !group.open);
+    group.children[0].dispatch('click', { preventDefault() {} });
+    ok('clicking the icon summary expands its states', group.open);
+    const row = propertyRows().find((r) => r.children[0].textContent === 'Disabled On');
+    row.children[1].children[1].dispatch('click', { stopPropagation() {} });
+    const choose = posted.at(-1);
+    eq('the child picker targets Disabled On directly', [choose.type, choose.prop, choose.field],
+        ['chooseImage', 'icon', 'disabledon']);
+    row.children[2].dispatch('click', { stopPropagation() {} });
+    const clear = posted.at(-1);
+    eq('the child reset clears only Disabled On', [clear.type, clear.field, clear.value], ['chooseImage', 'disabledon', '']);
+    const missing = ':/missing.png';
+    const imageRows = [icon, { ...child, value: missing }, { ...child, name: 'icon.theme', field: 'theme', value: missing },
+        { name: 'pixmap', kind: 'pixmap', value: `<pixmap>${missing}</pixmap>`, resourcePath: missing, editable: true },
+        { name: 'spritePath', kind: 'string', value: missing, editable: true },
+        { name: 'text', kind: 'string', value: missing, editable: true }];
+    const props = { type: 'select', payload: { ...groupedProps.payload, props: imageRows } };
+    sendToClient(props);
+    const hinted = () => propertyRows().filter((r) => r.children.some((c) => c.classList.contains('prop-resource-hint') && !c.hidden))
+        .map((r) => r.children[0].textContent).sort();
+    eq('no resource diagnostic is inferred by the webview', hinted(), []);
+    sendToClient({ type: 'render', payload: { ...payload, missingImageResources: [missing] } });
+    eq('only image path rows receive the native hint', hinted(), ['Disabled On', 'pixmap', 'spritePath']);
+    sendToClient({ ...props, payload: { ...props.payload, props: imageRows.map((r) => ({ ...r, mixed: true })) } });
+    eq('mixed rows cannot inherit a single resource diagnostic', hinted(), []);
+    sendToClient(props);
+    sendToClient({ type: 'render', payload });
+    eq('a new frame without a missing resource clears the existing hint', hinted(), []);
+}
+{
+    const sheet = { name: 'styleSheet', type: 'QString', kind: 'string', editable: true, value: 'color: red;' };
+    sendToClient({ type: 'select', payload: { ...groupedProps.payload, props: [sheet] } });
+    const row = propertyRows()[0];
+    row.children[1].children[1].dispatch('click', { stopPropagation() {} });
+    eq('the stylesheet property opens the widget editor', posted.at(-1), { type: 'openStyleSheet', path: [0] });
+    const tip = { ...sheet, name: 'toolTip', editor: 'richTip', value: 'line 1\npath\\name' };
+    const status = { ...sheet, name: 'statusTip', value: 'Ready' };
+    sendToClient({ type: 'select', payload: { ...groupedProps.payload, props: [tip, status] } });
+    const tipRow = propertyRows().find(row => row.children[0].textContent === 'toolTip');
+    const input = tipRow.children[1].children[0];
+    eq('rich tips display escaped line breaks in a single-line input', [input.tagName, input.value], ['INPUT', 'line 1\\npath\\\\name']);
+    input.value += '\\nnext'; input.dispatch('change');
+    eq('rich tip inline writes decode line breaks and backslashes', posted.at(-1).value, 'line 1\npath\\name\nnext');
+    tipRow.children[1].children[1].dispatch('click', { stopPropagation() {} });
+    eq('only the rich tip opens an editor', posted.at(-1).type, 'openRichTip');
+    eq('statusTip keeps an unadorned single-line input', propertyRows().find(r => r.children[0].textContent === 'statusTip').children[1].tagName, 'INPUT');
+}
 sendToClient(groupedProps);
 ok('the property panel has content', ids.props.children.length > 1, String(ids.props.children.length));
 eq('grouped by declaring class, XML dynamic properties on their own', propGroups().map((g) => g.children[0].textContent),

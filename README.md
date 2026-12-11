@@ -12,6 +12,9 @@ Design and edit Qt Widgets forms directly in VS Code. The preview uses your Qt i
 - **Snap and align.** Use live guides to line up edges, centres, rows of controls, and matching margins. Use the alignment toolbar to arrange multiple controls.
 - **Edit widget properties.** Use the Widget Tree to find controls and the grouped Properties panel to edit or reset values. Double-click supported controls to edit their text or value in place.
 - **Build layouts and pages.** Use horizontal, vertical, grid, and form layouts with spacers. Drag controls to reorder layout items or insert grid rows and columns. Add, reorder, or remove pages in tab, stacked, and toolbox widgets.
+- **Right-click to edit a widget.** Rename it, edit its tooltip or What’s This help, or use its current dimensions to set a minimum or maximum width, height, or size. Common actions also work on multiple selected widgets.
+- **Edit Qt property types.** Compute palette colours or edit the Active, Inactive and Disabled groups separately. Select a cursor shape or a locale’s language and country. Flags, fonts, shortcuts, colours, brushes and string lists can be edited without writing XML.
+- **Edit a widget’s style sheet.** Right-click a widget and choose **Edit Style Sheet…**, or use the `…` beside its `styleSheet` property. Edit multiline QSS and insert resources, colours, gradients, and fonts. Apply writes the widget property and refreshes the Qt preview without changing application-wide settings.
 - **Preview application styling.** Switch between the styles available in your Qt kit. Load `.qrc` resources and application-wide Qt style sheets to preview your form with its intended appearance.
 
 ![The selected label and its expanded font properties](media/screenshots/designer-properties.png)
@@ -104,6 +107,8 @@ The preview toolbar changes the style, grid visibility, and grid spacing for the
 | `qtDesigner.extraRcc` | Additional `.qrc` or compiled `.rcc` resources, relative to the workspace root. |
 | `qtDesigner.showGrid`, `qtDesigner.gridSize`, `qtDesigner.canvasColor` | Grid visibility, grid spacing, and canvas background. |
 | `qtDesigner.liveUpdate` | Update the preview as you edit the XML. |
+
+**Choose Resource…** first lists images from the form's `.qrc` includes and configured preview resources. Select **Search other workspace resources…** to scan the workspace folder. Identical resource paths show their source `.qrc`; choosing an image adds its bundle to the form if needed. Browsing or cancelling does not edit the form.
 
 Use **Qt Designer: Refresh** to reload the form and its resources.
 

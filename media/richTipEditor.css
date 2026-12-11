@@ -1,0 +1,313 @@
+/*
+ * Rich text tip dialog — VS Code theme via the --vscode-* custom properties the extension
+ * host injects into the webview (see media/preview.css for the fallbacks).
+ *
+ * Compact on purpose: the dialog sits in the property panel of a preview that can be 330px
+ * wide, so the card is narrow, the toolbar wraps and the two pages share one scroll area.
+ * Labels come from the l10n bundle in media/richTipEditor.js.
+ */
+
+/* ---------- tabs ---------- */
+
+.rte-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 2px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--vscode-panel-border, #333);
+  background: var(--vscode-editorWidget-background, #252526);
+}
+
+.rte-tab {
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 3px 3px 0 0;
+  background: transparent;
+  color: var(--vscode-descriptionForeground, #999);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.rte-tab:hover { color: var(--vscode-editorWidget-foreground, #eee); }
+
+/* the selected tab joins the page below it, which has no top border of its own */
+.rte-tab.rte-on {
+  border-color: var(--vscode-panel-border, #333);
+  margin-bottom: -1px;
+  border-radius: 3px 3px 0 0;
+  background: var(--vscode-editor-background, #1e1e1e);
+  color: var(--vscode-editorForeground, #ccc);
+}
+
+.rte-tab:focus-visible { outline: 1px solid var(--vscode-focusBorder, #0e639c); outline-offset: -2px; }
+
+/* ---------- body: the two pages share the free height and scroll ---------- */
+
+.rte-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.rte-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.rte-panel[hidden] { display: none; }
+
+/* ---------- source page ---------- */
+
+.rte-src {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 8em;
+  margin: 0;
+  padding: 8px 10px;
+  box-sizing: border-box;
+  border: 0;
+  border-bottom: 1px solid var(--vscode-panel-border, #333);
+  background: var(--vscode-input-background, #3c3c3c);
+  color: var(--vscode-input-foreground, #ccc);
+  font-family: var(--vscode-editor-font-family, Consolas, "Courier New", monospace);
+  font-size: var(--vscode-editor-font-size, 13px);
+  line-height: 1.45;
+  white-space: pre;
+  overflow: auto;
+  resize: none;
+  outline: none;
+  tab-size: 4;
+}
+
+.rte-src:focus { box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, #0e639c); }
+
+/* ---------- formatted page: toolbar, link row, editing surface ---------- */
+
+.rte-tools {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--vscode-panel-border, #333);
+  background: var(--vscode-editorWidget-background, #252526);
+}
+
+.rte-tool {
+  min-width: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 2px;
+  background: var(--vscode-button-secondaryBackground, #3a3d41);
+  color: var(--vscode-button-secondaryForeground, #eee);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.rte-tool:hover { background: var(--vscode-button-secondaryHoverBackground, #45494e); }
+
+.rte-tool:focus-visible { outline: 1px solid var(--vscode-focusBorder, #0e639c); outline-offset: 1px; }
+
+/* the webview reports the state of the selection through aria-pressed */
+.rte-tool[aria-pressed="true"] {
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #fff);
+}
+
+.rte-tool-text { font-size: 11px; }
+
+/* glyph cues of the three text styles the buttons write */
+.rte-tool[title^="Bold"], .rte-tool[aria-label^="Bold"] { font-weight: 700; }
+.rte-tool[title^="Italic"], .rte-tool[aria-label^="Italic"] { font-style: italic; }
+.rte-tool[title^="Underline"], .rte-tool[aria-label^="Underline"] { text-decoration: underline; }
+.rte-tool[title^="Strikethrough"], .rte-tool[aria-label^="Strikethrough"] { text-decoration: line-through; }
+
+.rte-sep {
+  flex: 0 0 1px;
+  align-self: stretch;
+  margin: 0 3px;
+  background: var(--vscode-widget-border, #454545);
+}
+
+.rte-link {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--vscode-panel-border, #333);
+  background: var(--vscode-editorWidget-background, #2b2b2b);
+}
+
+.rte-link[hidden] { display: none; }
+
+.rte-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  padding: 3px 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--vscode-input-border, #3c3c3c);
+  border-radius: 2px;
+  background: var(--vscode-input-background, #3c3c3c);
+  color: var(--vscode-input-foreground, #ccc);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.rte-input:focus { outline: 1px solid var(--vscode-focusBorder, #0e639c); outline-offset: -1px; }
+
+/*
+ * The editing surface is the content the sanitizer rebuilt, so the styles below only ever
+ * apply to allowlisted tags — no authored rule reaches the page.
+ */
+.rte-edit {
+  flex: 1 1 auto;
+  min-height: 8em;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--vscode-panel-border, #333);
+  background: var(--vscode-editor-background, #1e1e1e);
+  color: var(--vscode-editorForeground, #ccc);
+  overflow: auto;
+  outline: none;
+  overflow-wrap: anywhere;
+}
+
+.rte-edit:focus { box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, #0e639c); }
+
+.rte-edit p, .rte-edit div, .rte-edit pre, .rte-edit blockquote, .rte-edit li { margin: 0 0 6px; }
+.rte-edit h1 { margin: 6px 0; font-size: 17px; }
+.rte-edit h2 { margin: 6px 0; font-size: 15px; }
+.rte-edit h3, .rte-edit h4, .rte-edit h5, .rte-edit h6 { margin: 5px 0; font-size: 13px; }
+.rte-edit ul, .rte-edit ol { margin: 0 0 6px; padding-left: 22px; }
+.rte-edit pre, .rte-edit code, .rte-edit kbd, .rte-edit samp, .rte-edit tt {
+  font-family: var(--vscode-editor-font-family, Consolas, "Courier New", monospace);
+  font-size: 12px;
+}
+.rte-edit blockquote { padding-left: 8px; border-left: 2px solid var(--vscode-widget-border, #454545); }
+.rte-edit table { border-collapse: collapse; }
+.rte-edit td, .rte-edit th { border: 1px solid var(--vscode-widget-border, #454545); padding: 1px 4px; }
+.rte-edit hr { border: 0; border-top: 1px solid var(--vscode-widget-border, #555); margin: 8px 0; }
+
+/* a link is marked as one but never loadable here (the address sits in data-href) */
+.rte-edit a {
+  color: var(--vscode-textLink-foreground, #3794ff);
+  text-decoration: underline;
+  cursor: text;
+}
+
+.rte-edit[contenteditable]:empty::before {
+  content: attr(data-placeholder);
+  color: var(--vscode-input-placeholderForeground, #888);
+}
+
+.rte-hint {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 5px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--vscode-descriptionForeground, #999);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- footer ---------- */
+
+.rte-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px 9px;
+  border-top: 1px solid var(--vscode-panel-border, #333);
+}
+
+.rte-status {
+  flex: 1 1 160px;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: var(--vscode-descriptionForeground, #999);
+}
+
+.rte-status.rte-ok { color: var(--vscode-charts-green, #89d185); }
+.rte-status.rte-dirty { color: var(--vscode-editorInfo-foreground, #3794ff); }
+.rte-status.rte-warn { color: var(--vscode-editorWarning-foreground, #cca700); }
+.rte-status.rte-err { color: var(--vscode-errorForeground, #f48771); }
+.rte-status.rte-wait { color: var(--vscode-descriptionForeground, #999); }
+
+.rte-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+
+/* ---------- buttons ---------- */
+
+.rte-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 2px;
+  background: var(--vscode-button-secondaryBackground, #3a3d41);
+  color: var(--vscode-button-secondaryForeground, #eee);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rte-btn:hover { background: var(--vscode-button-secondaryHoverBackground, #45494e); }
+
+.rte-btn:focus-visible { outline: 1px solid var(--vscode-focusBorder, #0e639c); outline-offset: 1px; }
+
+.rte-btn-primary {
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #fff);
+}
+
+.rte-btn-primary:hover { background: var(--vscode-button-hoverBackground, #1177bb); }
+
+.rte-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--vscode-descriptionForeground, #999);
+}
+
+.rte-btn-ghost:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, 0.5));
+  color: var(--vscode-editorWidget-foreground, #eee);
+}
+
+.rte-btn:disabled { opacity: 0.5; cursor: default; }
+
+
+.rte-danger { color: var(--vscode-errorForeground, #f48771); }
+
+/* ---------- narrow panels ---------- */
+
+@media (max-width: 560px) {
+  .rte-tabs { padding: 0 8px; }
+  .rte-tab { flex: 1 1 auto; padding: 5px 6px; text-align: center; }
+  .rte-tools, .rte-link, .rte-foot { padding-left: 10px; padding-right: 10px; }
+  .rte-src, .rte-edit { padding: 6px 8px; }
+  .rte-hint { padding-left: 10px; padding-right: 10px; }
+  .rte-actions { width: 100%; margin-left: 0; }
+  .rte-actions .rte-btn { flex: 1 1 auto; justify-content: center; }
+  .rte-input { flex-basis: 100%; }
+}
