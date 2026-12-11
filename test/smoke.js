@@ -2991,15 +2991,24 @@ async function main() {
         config['qtDesigner.styleSheet'] = 'QCheckBox::indicator { width: 16px; height: 16px; image: url(":app/indicator"); }';
         const folders = vscodeStub.workspace.workspaceFolders;
         vscodeStub.workspace.workspaceFolders = [{ uri: makeUri(storageDir), name: 'resources', index: 0 }];
-        let exposedManifests = [];
+        let workspaceScans = 0;
+        let exposedManifests = [manifest];
         vscodeStub.workspace.findFiles = async (pattern) => {
+            workspaceScans++;
             if (pattern.folder.uri.fsPath !== storageDir || pattern.pattern !== '**/*.qrc') { return []; }
             return exposedManifests.map(makeUri);
         };
         const stylePanel = await openUi(fixture);
         const image = () => stylePanel._msgs.findLast((m) => m.type === 'render')?.payload.png;
         const withoutResources = image();
-        exposedManifests = [manifest];
+        check('QSS does not scan the workspace by default', workspaceScans === 0);
+        config['qtDesigner.extraRcc'] = ['app-resources.qrc'];
+        await stylePanel._receive({ type: 'refresh' });
+        const explicitlyLoaded = image();
+        check('explicit QSS resources render without any workspace scan', !!explicitlyLoaded
+            && explicitlyLoaded !== withoutResources && workspaceScans === 0);
+        config['qtDesigner.extraRcc'] = [];
+        config['qtDesigner.autoDiscoverStyleResources'] = true;
         await stylePanel._receive({ type: 'refresh' });
         const first = image();
         check('global QSS loads an extensionless Qt resource even when the form imports no QRC',
@@ -3012,6 +3021,11 @@ async function main() {
         await stylePanel._receive({ type: 'refresh' });
         check('QSS indicator pixels update when the discovered resource changes', !!image() && image() !== first);
         check('automatic style resources do not edit the form', !docTexts.has(fixture));
+        config['qtDesigner.autoDiscoverStyleResources'] = false;
+        const scansAfterQss = workspaceScans;
+        await stylePanel._receive({ type: 'refresh' });
+        check('turning discovery off drops previously discovered QSS resources',
+            image() === withoutResources && workspaceScans === scansAfterQss);
         stylePanel.dispose();
         config['qtDesigner.styleSheet'] = '';
         vscodeStub.workspace.workspaceFolders = folders;

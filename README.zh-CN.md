@@ -100,6 +100,7 @@ rpm -ql qt6-qtbase-devel | grep -E '/qmake(6|-qt6)?$'
 | `qtDesigner.qmakePath` | 指定 Qt 套件中的 `qmake`。 |
 | `qtDesigner.style`、`qtDesigner.paletteFrom`、`qtDesigner.font` | 设置预览样式、标准调色板和字体（`字体名,点大小`）。 |
 | `qtDesigner.styleSheet` | 全局样式表，支持 `.qss` 文件路径或直接填写 QSS。 |
+| `qtDesigner.autoDiscoverStyleResources` | 默认关闭。开启后，预览会在窗体所属工作区中查找全局 QSS 引用的资源。原先依赖自动搜索的项目，可开启此项或将资源包加入 `qtDesigner.extraRcc`。 |
 | `qtDesigner.extraRcc` | 额外的 `.qrc` 或已编译的 `.rcc` 资源，路径相对工作区根目录。 |
 | `qtDesigner.showGrid`、`qtDesigner.gridSize`、`qtDesigner.canvasColor` | 设置栅格显隐、间距和画布底色。 |
 | `qtDesigner.liveUpdate` | 编辑 XML 时同步更新预览。 |

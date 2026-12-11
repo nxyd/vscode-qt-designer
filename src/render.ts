@@ -9,7 +9,7 @@ import * as vscode from 'vscode';
 import * as cp from 'child_process';
 
 import { Toolchain, exec, ExecResult } from './toolchain';
-import { parseXml, UiIndex } from './uiXml';
+import { qrcEntries, UiIndex } from './uiXml';
 
 export interface HelperProp {
     /** Qt type name, for example QString / int / bool / QSize */
@@ -529,7 +529,8 @@ export class Renderer {
             const relative = path.relative(uri.fsPath, uiDir);
             return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
         }).sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0];
-        if (!folder) { return []; }
+        if (!folder || !vscode.workspace.getConfiguration('qtDesigner', folder.uri)
+            .get<boolean>('autoDiscoverStyleResources', false)) { return []; }
         const stat = await fs.promises.stat(qss).catch(() => undefined);
         if (!stat?.isFile()) { return []; }
         const key = JSON.stringify([folder.uri.fsPath, qss]);
@@ -561,14 +562,11 @@ export class Renderer {
         for (let i = 0; i < manifests.length; i += 32) {
             const entries = await Promise.all(manifests.slice(i, i + 32).map(async ({ fsPath }) => {
                 const source = await fs.promises.readFile(fsPath, 'utf8').catch(() => '');
-                const containsReference = parseXml(source)?.children.some((resource) => resource.tag === 'qresource'
-                    && resource.children.some((entry) => {
-                        if (entry.tag !== 'file') { return false; }
-                        const alias = path.posix.normalize('/' + (resource.attrs.prefix ?? '') + '/'
-                            + (entry.attrs.alias ?? entry.text.trim()));
-                        const extension = path.posix.extname(alias);
-                        return references.has(alias) || (extension && references.has(alias.slice(0, -extension.length)));
-                    }));
+                const containsReference = qrcEntries(source).some(({ resource }) => {
+                    const alias = resource.slice(1);
+                    const extension = path.posix.extname(alias);
+                    return references.has(alias) || (extension && references.has(alias.slice(0, -extension.length)));
+                });
                 return containsReference ? fsPath : undefined;
             }));
             for (const file of entries) { if (file) { matches.push(file); } }

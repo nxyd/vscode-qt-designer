@@ -276,6 +276,12 @@
           "default": true,
           "description": "%config.liveUpdate.description%"
         },
+        "qtDesigner.autoDiscoverStyleResources": {
+          "type": "boolean",
+          "default": false,
+          "scope": "resource",
+          "description": "%config.autoDiscoverStyleResources.description%"
+        },
         "qtDesigner.extraRcc": {
           "type": "array",
           "items": {

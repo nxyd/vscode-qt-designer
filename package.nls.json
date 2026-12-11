@@ -16,6 +16,7 @@
   "config.title": "Qt Designer",
   "config.qmakePath.description": "Full path to qmake. Leave empty to detect it from PATH (on Windows C:\\Qt\\*\\*\\bin\\qmake.exe is searched as well).",
   "config.liveUpdate.description": "Re-render automatically while editing a .ui file (no need to save).",
+  "config.autoDiscoverStyleResources.description": "Search the form's workspace folder for .qrc files referenced by the application-wide style sheet. Off by default; declare resources in the form or qtDesigner.extraRcc instead.",
   "config.extraRcc.description": "Extra resources (.qrc or compiled .rcc) to register, relative to the workspace root. Useful when the .ui has no <resources> entry.",
   "config.canvasColor.description": "Background colour of the preview canvas (CSS colour). Leave empty to follow the editor theme.",
   "config.showGrid.description": "Show grid dots on the preview canvas.",

@@ -5,6 +5,7 @@
  *
  * The parser has to be forgiving: half-typed XML must never crash the preview.
  */
+import { posix } from 'path';
 
 /**
  * Localization helper.
@@ -367,6 +368,19 @@ export function indexUi(root: XmlNode | null, source?: string): UiIndex {
 export const STRUCTURED_KINDS = new Set([
     'iconset', 'pixmap', 'palette', 'cursorShape', 'cursor', 'locale', 'brush', 'url', 'rectf', 'stringlist',
 ]);
+
+export function qrcEntries(source: string): { file: string; resource: string }[] {
+    const root = parseXml(source);
+    if (root?.tag !== 'RCC') { return []; }
+    return root.children.filter((node) => node.tag === 'qresource').flatMap((group) =>
+        group.children.flatMap((entry) => {
+            const file = entry.text.trim();
+            if (entry.tag !== 'file' || !file) { return []; }
+            const alias = entry.attrs.alias ?? file;
+            const resource = posix.normalize(('/' + (group.attrs.prefix ?? '') + '/' + alias).replace(/\\/g, '/'));
+            return [{ file, resource: ':' + resource }];
+        }));
+}
 
 const SUPPORTED_KINDS = new Set([
     'string', 'cstring', 'number', 'double', 'bool', 'enum', 'set',

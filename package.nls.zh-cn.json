@@ -16,6 +16,7 @@
   "config.title": "Qt Designer",
   "config.qmakePath.description": "qmake 的完整路径。留空则从 PATH 自动探测（Windows 下也会查找 C:\\Qt\\*\\*\\bin\\qmake.exe）。",
   "config.liveUpdate.description": "编辑 .ui 时自动重新渲染（不需要保存）。",
+  "config.autoDiscoverStyleResources.description": "在窗体所属工作区文件夹中搜索全局样式表所需的 .qrc。默认关闭，建议在窗体或 qtDesigner.extraRcc 中显式声明资源。",
   "config.extraRcc.description": "额外要注册的资源（.qrc 或已编译的 .rcc），相对工作区根目录。用于 .ui 里没有 <resources> 声明的情况。",
   "config.canvasColor.description": "预览画布底色（CSS 颜色）。留空跟随编辑器主题。",
   "config.showGrid.description": "在预览画布上显示栅格点。",

@@ -100,6 +100,7 @@ The preview toolbar changes the style, grid visibility, and grid spacing for the
 | `qtDesigner.qmakePath` | Path to the Qt kit's `qmake`. |
 | `qtDesigner.style`, `qtDesigner.paletteFrom`, `qtDesigner.font` | Preview style, standard palette, and font (`family,pointSize`). |
 | `qtDesigner.styleSheet` | Application-wide style sheet, supplied as a `.qss` path or inline QSS. |
+| `qtDesigner.autoDiscoverStyleResources` | Off by default. Enable to search the form’s workspace folder for resources referenced by the global QSS. Otherwise, declare the bundles in the form or `qtDesigner.extraRcc`. |
 | `qtDesigner.extraRcc` | Additional `.qrc` or compiled `.rcc` resources, relative to the workspace root. |
 | `qtDesigner.showGrid`, `qtDesigner.gridSize`, `qtDesigner.canvasColor` | Grid visibility, grid spacing, and canvas background. |
 | `qtDesigner.liveUpdate` | Update the preview as you edit the XML. |
