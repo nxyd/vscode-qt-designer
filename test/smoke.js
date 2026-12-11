@@ -19,6 +19,7 @@ const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qtui-smoke-'));
 const messages = [];
 const commands = {};
 const state = { lastEdit: null, revealed: null, panels: [] };
+let clipboardText = '';
 const logs = [];
 const contextKeys = {};
 
@@ -162,6 +163,7 @@ const config = {
 };
 
 const vscodeStub = {
+    env: { clipboard: { readText: async () => clipboardText, writeText: async (text) => { clipboardText = text; } } },
     ViewColumn: { One: 1, Two: 2, Beside: -2 },
     ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     ProgressLocation: { Window: 10, Notification: 15 },
@@ -1079,7 +1081,8 @@ async function main() {
         check(cls + ' exposes the current page even with only one page',
             pageState()?.count === 1 && pageState()?.index === 0);
         await pgPanel._receive({ type: 'contextMenu', path: [], tab: 0 });
-        const entries = pgPanel._msgs.find((m) => m.type === 'menu')?.items.map((item) => item.id) ?? [];
+        const entries = pgPanel._msgs.find((m) => m.type === 'menu')?.items
+            .find((item) => item.id === 'pageActions')?.items.map((item) => item.id) ?? [];
         check(cls + ' offers append, insert before, insert after and delete',
             ['appendPage', 'insertPageBefore', 'insertPageAfter', 'deletePage'].every((id) => entries.includes(id)));
 
@@ -1093,7 +1096,8 @@ async function main() {
         await pgPanel._receive({ type: 'refresh' });
         check(cls + ' redo restores the empty container', docTexts.get(fixture) === empty);
         await pgPanel._receive({ type: 'contextMenu', path: [] });
-        const emptyMenu = pgPanel._msgs.filter((m) => m.type === 'menu').pop()?.items.map((item) => item.id) ?? [];
+        const emptyMenu = pgPanel._msgs.findLast((m) => m.type === 'menu')?.items
+            .find((item) => item.id === 'pageActions')?.items.map((item) => item.id) ?? [];
         check(cls + ' can append a page again from its empty menu',
             emptyMenu.includes('appendPage') && !emptyMenu.includes('deletePage'));
         await edit('appendPage');
@@ -1111,7 +1115,8 @@ async function main() {
         }
         const beforeMove = docTexts.get(fixture);
         await pgPanel._receive({ type: 'contextMenu', path: [], tab: 3 });
-        const lastMenu = pgPanel._msgs.findLast((m) => m.type === 'menu')?.items;
+        const lastMenu = pgPanel._msgs.findLast((m) => m.type === 'menu')?.items
+            .find((item) => item.id === 'pageActions')?.items;
         check(cls + ' exposes only the valid reorder direction at a page boundary',
             lastMenu?.some((item) => item.id === 'movePageEarlier') && !lastMenu.some((item) => item.id === 'movePageLater'));
         await edit('movePageEarlier', 3);
@@ -1893,6 +1898,10 @@ async function main() {
                 check('"Delete widget" is available', !!byId('delete') && byId('delete').enabled);
                 check('the menu has a separator', menu.items.some((i) => i.sep));
                 check('the menu has "Properties"', !!byId('props') && byId('props').enabled);
+                check('Cut, Copy, and Paste are grouped together in Qt Designer order',
+                    menu.items.slice(menu.items.indexOf(byId('cut')), menu.items.indexOf(byId('cut')) + 3)
+                        .map(i => i.id).join(',') === 'cut,copy,paste'
+                    && byId('cut').enabled && byId('copy').enabled && !byId('paste').enabled);
             }
 
             messages.length = 0;
@@ -1900,6 +1909,32 @@ async function main() {
             const rootMenu = messages.find((m) => m.type === 'menu');
             check('the root menu has no "Delete"',
                 !!rootMenu && !rootMenu.items.some((i) => i.id === 'delete'));
+
+            const act = (id, p) => menuPanel._receive({ type: 'menuAction', id, path: p, paths: [p] });
+            const beforeClipboard = docTexts.get(editPath) ?? fs.readFileSync(editPath, 'utf8');
+            await act('copy', target.path);
+            check('Copy leaves the form intact and writes a Qt Designer widget fragment',
+                (docTexts.get(editPath) ?? beforeClipboard) === beforeClipboard
+                && clipboardText.includes('<widget name="__qt_fake_top_level">') && clipboardText.includes('name="btn_ok_"'));
+            await menuPanel._receive({ type: 'contextMenu', path: [], paths: [[]] });
+            check('Paste is enabled on the form after Copy',
+                menuPanel._msgs.findLast(m => m.type === 'menu')?.items.find(i => i.id === 'paste')?.enabled);
+            await act('paste', []);
+            check('Paste preserves the contents and assigns a unique object name',
+                uiXml.indexUi(uiXml.parseXml(docTexts.get(editPath))).widgets.get('btn_ok__2')?.[0]?.props.get('text')?.value === 'OK');
+            await menuPanel._receive({ type: 'undo' });
+            check('one undo reverses Paste', docTexts.get(editPath) === beforeClipboard);
+            await menuPanel._receive({ type: 'refresh' });
+            await act('cut', target.path);
+            check('Cut removes the widget and keeps it on the clipboard',
+                !uiXml.indexUi(uiXml.parseXml(docTexts.get(editPath))).widgets.has('btn_ok_') && clipboardText.includes('name="btn_ok_"'));
+            await act('paste', []);
+            check('Paste after Cut restores the original name',
+                uiXml.indexUi(uiXml.parseXml(docTexts.get(editPath))).widgets.has('btn_ok_'));
+            await menuPanel._receive({ type: 'undo' });
+            await menuPanel._receive({ type: 'undo' });
+            await menuPanel._receive({ type: 'refresh' });
+            clipboardText = '';
 
             messages.length = 0;
             await menuPanel._receive({ type: 'editText', path: target.path });
@@ -2709,7 +2744,8 @@ async function main() {
                 const paths = [button.path, draft.path];
                 await layoutsPanel._receive({ type: 'contextMenu', path: draft.path, paths });
                 check('selecting a free spacer with a widget offers layout actions',
-                    layoutsPanel._msgs.findLast((m) => m.type === 'menu')?.items.some((item) => item.id === 'QHBoxLayout'));
+                    layoutsPanel._msgs.findLast((m) => m.type === 'menu')?.items
+                        .find((item) => item.id === 'layoutActions')?.items.some((item) => item.id === 'QHBoxLayout'));
                 await layoutsPanel._receive({ type: 'menuAction', id: 'QHBoxLayout', path: draft.path, paths });
                 check('group layout writes the spacer as a Qt item with its edited policy',
                     readLayouts().spacers.get('horizontalSpacer')?.[0]?.props.get('sizeType')?.value === 'QSizePolicy::Fixed'
@@ -2771,7 +2807,8 @@ async function main() {
         const [a, b, spring] = packed()?.layoutItems?.map((item) => item.rect) ?? [];
         await examplePanel._receive({ type: 'contextMenu', path: [] });
         check('packed layouts can still be broken from the context menu',
-            examplePanel._msgs.findLast((msg) => msg.type === 'menu')?.items.some((item) => item.id === 'breakLayout'));
+            examplePanel._msgs.findLast((msg) => msg.type === 'menu')?.items
+                .find((item) => item.id === 'layoutActions')?.items.some((item) => item.id === 'breakLayout'));
         check('packed zero-spacing boxes put all unused height after the two buttons',
             a?.y === 0 && b?.y === a.h && spring?.y === b.y + b.h && spring.h > 40,
             JSON.stringify(packed()?.layoutItems));
@@ -2909,7 +2946,8 @@ async function main() {
                 && layoutNode('horizontalLayoutWidget').attrs.stretch === '3,0,1'
                 && names('gridLayoutWidget')?.join(',') === 'label_2');
             await layoutsPanel._receive({ type: 'contextMenu', path: grid.path, paths: [grid.path] });
-            const entries = layoutsPanel._msgs.findLast((msg) => msg.type === 'menu')?.items ?? [];
+            const entries = layoutsPanel._msgs.findLast((msg) => msg.type === 'menu')?.items
+                .find((item) => item.id === 'layoutActions')?.items ?? [];
             check('the grid context menu exposes empty row and column commands',
                 ['addGridRow', 'addGridColumn'].every((id) => entries.some((entry) => entry.id === id)));
             const addTrack = (id) => layoutsPanel._receive({ type: 'menuAction', id, path: grid.path, paths: [grid.path] });
@@ -2955,7 +2993,8 @@ async function main() {
             const paths = [second.path, first.path];
             await layoutsPanel._receive({ type: 'contextMenu', path: first.path, paths });
             const menu = layoutsPanel._msgs.findLast((m) => m.type === 'menu');
-            check('same-parent selections offer all four layouts', types.every(([cls]) => menu?.items.some((item) => item.id === cls)));
+            const layouts = menu?.items.find((item) => item.id === 'layoutActions')?.items;
+            check('same-parent selections offer all four layouts', types.every(([cls]) => layouts?.some((item) => item.id === cls)));
             await layoutsPanel._receive({ type: 'menuAction', id: 'QHBoxLayout', path: first.path, paths });
             const grouped = readLayouts().widgets.get('one')?.[0];
             const owner = grouped && layoutWidget(grouped.parent?.attrs.name);

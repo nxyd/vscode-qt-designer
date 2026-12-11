@@ -1388,6 +1388,12 @@ console.log('\nContext menu / Delete / double-click text edit');
             { id: 'reveal', label: 'Go to source', enabled: true },
             { id: 'sep', label: '', enabled: false, sep: true },
             { id: 'delete', label: 'Delete widget', enabled: true },
+            { id: 'layoutActions', label: 'Lay out', enabled: true, items: [
+                { id: 'QHBoxLayout', label: 'Lay Out Horizontally', enabled: true },
+            ] },
+            { id: 'selectAncestor', label: 'Select Ancestor', enabled: true, items: [
+                { id: 'selectAncestorPath', label: 'Form', enabled: true, path: [] },
+            ] },
         ],
     });
     const m1 = menuEl();
@@ -1397,7 +1403,24 @@ console.log('\nContext menu / Delete / double-click text edit');
     ok('the menu has a separator', !!m1 && m1.children.some((c) => c.classList.contains('ctx-sep')));
 
     posted.length = 0;
-    const delItem = m1.children.find((c) => c.textContent === 'Delete widget');
+    const layout = m1.children.find((c) => c.textContent === 'Lay out');
+    layout.dispatch('pointerenter', ev());
+    const childMenu = () => body.children.find((c) => c.classList.contains('ctx-menu-child'));
+    ok('hovering Layout opens a separate panel while the main menu stays visible',
+        !!childMenu()?.children.some((c) => c.textContent === 'Lay Out Horizontally') && menuEl() === m1
+        && !posted.some((m) => m.type === 'menuAction'));
+    dispatchWindow('mousedown', ev({ target: childMenu().children[0] }));
+    ok('clicking inside the submenu is treated as clicking inside the menu', !!childMenu());
+    const ancestor = m1.children.find((c) => c.textContent === 'Select Ancestor');
+    ancestor.dispatch('pointerenter', ev());
+    ok('hovering a different submenu switches immediately, without waiting for a timer',
+        childMenu()?.children[0]?.textContent === 'Form'
+        && ancestor.getAttribute('aria-expanded') === 'true' && layout.getAttribute('aria-expanded') === 'false');
+    layout.dispatch('pointerenter', ev());
+    childMenu().dispatch('keydown', ev({ key: 'ArrowLeft', target: childMenu().children[0] }));
+    ok('Left closes only the submenu and resets the parent item',
+        !childMenu() && menuEl() === m1 && layout.getAttribute('aria-expanded') === 'false');
+    const delItem = menuEl().children.find((c) => c.textContent === 'Delete widget');
     delItem.dispatch('click', ev());
     const act = posted.find((m) => m.type === 'menuAction');
     ok('clicking delete sends menuAction', !!act && act.id === 'delete', JSON.stringify(act));
@@ -1415,6 +1438,14 @@ console.log('\nContext menu / Delete / double-click text edit');
             JSON.stringify(posted.map((m) => m.type)));
     }
     sendToClient({ type: 'menu', path: [0], items: [] });
+    for (const [key, id] of [['x', 'cut'], ['c', 'copy'], ['v', 'paste']]) {
+        posted.length = 0;
+        dispatchWindow('keydown', ev({ key, ctrlKey: true, target: { tagName: 'BODY' } }));
+        eq(key + ' sends the corresponding clipboard action', posted.find((m) => m.type === 'menuAction')?.id, id);
+        posted.length = 0;
+        dispatchWindow('keydown', ev({ key, ctrlKey: true, target: { tagName: 'TEXTAREA' } }));
+        ok(key + ' leaves text input clipboard handling alone', !posted.some((m) => m.type === 'menuAction'));
+    }
 
     // the Delete key
     posted.length = 0;

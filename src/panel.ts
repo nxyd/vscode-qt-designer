@@ -17,14 +17,16 @@ import {
     packBoxLayout, removeWidgets, renameWidget, reparentWidgets, swapPages, trailingSpacerItem,
     fontOverrideFields, resetProperty, removeXmlNodeAttribute, setCompoundField, setItemText,
     setWidgetAttribute, setWidgetProperty, setXmlNodeAttribute, singleWidgetUi,
-    paletteChildren, PaletteChild,
+    paletteChildren, PaletteChild, copyWidgets, pasteWidgets, readWidgetClipboard,
 } from './uiXml';
 import { AlignMode, Container, alignRects, minSelection, rectToString } from './align';
 import { paletteIcon } from './paletteIcons';
+import { pickImage, pickResource, relativeAssetPath } from './imagePicker';
 
 type PageAction = 'appendPage' | 'insertPageBefore' | 'insertPageAfter' | 'deletePage'
     | 'movePageEarlier' | 'movePageLater';
 type PalettePreview = { png: string; width: number; height: number };
+type MenuItem = { id: string; label: string; enabled: boolean; sep?: boolean; items?: MenuItem[]; path?: number[] };
 
 export interface PropRow {
     name: string;
@@ -1431,14 +1433,17 @@ export class PreviewManager implements vscode.Disposable {
                 if (!Array.isArray(p)) { break; }
                 const paths = Array.isArray(msg.paths) ? (msg.paths as number[][]) : [p];
                 const tab = typeof msg.tab === 'number' ? msg.tab : undefined;
-                this.post(session, { type: 'menu', path: p, tab, items: this.menuFor(session, p, paths, tab), request: msg.request });
+                const clipboard = await vscode.env.clipboard.readText().then(text => !!readWidgetClipboard(text), () => false);
+                this.post(session, { type: 'menu', path: p, tab, items: this.menuFor(session, p, paths, tab, clipboard), request: msg.request });
                 break;
             }
             case 'menuAction': {
                 const id = String(msg.id ?? '');
                 const p = msg.path as number[] | undefined;
                 const paths = Array.isArray(msg.paths) ? (msg.paths as number[][]) : (Array.isArray(p) ? [p] : []);
-                if (id === 'delete') {
+                if ((id === 'cut' || id === 'copy' || id === 'paste') && Array.isArray(p) && msg.tab === undefined) {
+                    await this.enqueue(session, () => this.editClipboard(session, id, p, paths));
+                } else if (id === 'delete') {
                     await this.enqueue(session, () => this.deleteWidgets(session, paths));
                 } else if (Array.isArray(p) && (id === 'appendPage' || id === 'insertPageBefore'
                     || id === 'insertPageAfter' || id === 'deletePage'
@@ -2213,66 +2218,144 @@ export class PreviewManager implements vscode.Disposable {
         }
     }
 
-    /** Context menu items: which ones are enabled depends on what the widget supports */
+    private clipboardSelection(session: Session, paths: number[][], index = session.index) {
+        const selected = new Map<UiWidget, FlatWidget>();
+        for (const p of paths) {
+            if (!Array.isArray(p) || !p.length || !p.every(Number.isInteger)) { return new Map<UiWidget, FlatWidget>(); }
+            const widget = this.uiWidgetFor(session, p, index);
+            const flat = session.flatByPath.get(p.join('.'));
+            const page = this.pageContextFor(session, p, undefined, index);
+            if (!flat || !widget || widget.node.tag !== 'widget' || (page && page.containerPath.length < p.length)) {
+                return new Map<UiWidget, FlatWidget>();
+            }
+            selected.set(widget, flat);
+        }
+        return selected;
+    }
+
+    private pasteTarget(session: Session, pathArr: number[], index = session.index): UiWidget | undefined {
+        if (!pathArr.every(Number.isInteger)) { return undefined; }
+        for (let depth = pathArr.length; depth >= 0; depth--) {
+            const p = pathArr.slice(0, depth);
+            const flat = session.flatByPath.get(p.join('.'));
+            const target = this.uiWidgetFor(session, p, index);
+            if (!target || !flat || flat.visible === false) { continue; }
+            if (flat.acceptsDrop) { return target; }
+            if (['QMainWindow', 'QTabWidget', 'QStackedWidget', 'QToolBox', 'QScrollArea'].includes(flat.cls)) {
+                const child = session.flat.find(w => w.visible !== false && w.acceptsDrop && w.path.length > p.length
+                    && p.every((part, i) => part === w.path[i]));
+                if (child) { return this.uiWidgetFor(session, child.path, index); }
+            }
+        }
+        return undefined;
+    }
+
+    private async editClipboard(
+        session: Session, action: 'copy' | 'cut' | 'paste', p: number[], paths: number[][],
+    ): Promise<void> {
+        const { text, index } = await this.freshIndex(session);
+        const dir = path.dirname(session.docUri.fsPath);
+        if (action === 'paste') {
+            const clipboard = await vscode.env.clipboard.readText();
+            const ui = readWidgetClipboard(clipboard);
+            const target = this.pasteTarget(session, p, index);
+            if (!ui || !target) { return; }
+            const offset = session.gridSize ?? session.lastPayload?.gridSize ?? 10;
+            const result = pasteWidgets(text, target, clipboard, ui, offset, location =>
+                path.isAbsolute(location) ? relativeAssetPath(dir, location) : location);
+            if (result.text === undefined || result.text === text) { return; }
+            session.fastRender = true;
+            if (!(await this.applyText(session, result.text, true, undefined, { baseText: text, allowTextResize: true }))) {
+                session.fastRender = false;
+            }
+            return;
+        }
+        const selected = this.clipboardSelection(session, paths, index);
+        const widgets = [...selected].map(([widget, flat]) => {
+            const parent = session.flatByPath.get(flat.path.slice(0, -1).join('.'));
+            const rect = parent && rectToString({ x: flat.x - parent.x, y: flat.y - parent.y, w: flat.w, h: flat.h });
+            return { widget, rect };
+        });
+        const clipboard = copyWidgets(text, widgets, location => path.resolve(dir, location).replace(/\\/g, '/'));
+        if (!clipboard) { return; }
+        await vscode.env.clipboard.writeText(clipboard);
+        if (action === 'cut') {
+            await this.deleteWidgets(session, paths, { text, index });
+        }
+    }
+
+    /** Context menu groups follow the form editor's task, widget, Edit and Layout actions. */
     private menuFor(
-        session: Session, pathArr: number[], paths: number[][], tab?: number,
-    ): { id: string; label: string; enabled: boolean; sep?: boolean }[] {
-        const count = paths.length;
-        const stacking = tab === undefined && this.stackGroup(session, paths.length ? paths : [pathArr]);
+        session: Session, pathArr: number[], paths: number[][], tab?: number, hasClipboard = false,
+    ): MenuItem[] {
+        const selection = paths.length ? paths : [pathArr];
+        const count = selection.length;
+        const stacking = tab === undefined && this.stackGroup(session, selection);
         const canStack = !!stacking && stacking.selection.size < stacking.names.length;
         const textTarget = this.textTargetFor(session, pathArr, tab);
         const isRoot = pathArr.length === 0;
         const line = session.flatByPath.get(pathArr.join('.'))?.line;
         // List widgets get an extra "Edit items..." entry that opens the dialog
         const items = this.itemsFor(session, pathArr);
-        const all: { id: string; label: string; enabled: boolean; sep?: boolean }[] = [
+        const tasks: MenuItem[] = [
             { id: 'editText', label: textTarget?.editor?.label ?? vscode.l10n.t('Edit text'), enabled: !!textTarget },
             {
                 id: 'editItems',
                 label: items ? vscode.l10n.t('Edit items ({0})...', items.length) : vscode.l10n.t('Edit items...'),
                 enabled: !!items || !!this.itemMatrixFor(session, pathArr),
             },
-            { id: 'bringToFront', label: vscode.l10n.t('Bring to front'), enabled: canStack },
-            { id: 'sendToBack', label: vscode.l10n.t('Send to back'), enabled: canStack },
-            { id: 'reveal', label: vscode.l10n.t('Go to source'), enabled: !!line },
-            { id: 'props', label: vscode.l10n.t('Properties'), enabled: true },
-            { id: 'sep', label: '', enabled: false, sep: true },
-            {
-                id: 'delete',
-                label: count > 1 ? vscode.l10n.t('Delete the {0} selected widgets', count) : vscode.l10n.t('Delete widget'),
-                enabled: !isRoot,
-            },
         ];
         const page = count <= 1 ? this.pageContextFor(session, pathArr, tab) : undefined;
-        if (page) {
-            all.splice(2, 0,
+        const pages: MenuItem[] = page ? [
                 { id: 'appendPage', label: vscode.l10n.t('Add page at end'), enabled: true },
                 { id: 'insertPageBefore', label: vscode.l10n.t('Insert page before'), enabled: page.at >= 0 },
                 { id: 'insertPageAfter', label: vscode.l10n.t('Insert page after'), enabled: page.at >= 0 },
                 { id: 'movePageEarlier', label: vscode.l10n.t('Move page earlier'), enabled: page.at > 0 },
                 { id: 'movePageLater', label: vscode.l10n.t('Move page later'), enabled: page.at >= 0 && page.at + 1 < page.pages.length },
-                { id: 'deletePage', label: vscode.l10n.t('Delete page'), enabled: page.at >= 0 });
-            if (tab !== undefined || page.containerPath.length !== pathArr.length) {
-                all.find((item) => item.id === 'delete')!.enabled = false;
-            }
-        }
-        if (tab === undefined && this.layoutSelection(session, pathArr, paths)) {
-            all.splice(2, 0, ...LAYOUT_CLASSES.map((cls) => ({ id: cls, label: layoutLabel(cls), enabled: true })));
+                { id: 'deletePage', label: vscode.l10n.t('Delete page'), enabled: page.at >= 0 },
+        ].filter(it => it.enabled) : [];
+        const arrangement: MenuItem[] = [
+            { id: 'sendToBack', label: vscode.l10n.t('Send to back'), enabled: canStack },
+            { id: 'bringToFront', label: vscode.l10n.t('Bring to front'), enabled: canStack },
+        ].filter(item => item.enabled);
+        const layout: MenuItem[] = tab === undefined && this.layoutSelection(session, pathArr, selection)
+            ? LAYOUT_CLASSES.map((cls) => ({ id: cls, label: layoutLabel(cls), enabled: true })) : [];
+        if (tab === undefined && count <= 1 && this.layoutToBreak(session, pathArr)) {
+            layout.push({ id: 'breakLayout', label: vscode.l10n.t('Break Layout'), enabled: true });
         }
         if (tab === undefined && count <= 1 && session.flatByPath.get(pathArr.join('.'))?.layoutClass === 'QGridLayout') {
-            all.splice(2, 0,
+            layout.push(
                 { id: 'addGridRow', label: vscode.l10n.t('Add grid row'), enabled: true },
                 { id: 'addGridColumn', label: vscode.l10n.t('Add grid column'), enabled: true });
         }
-        if (tab === undefined && count <= 1 && this.layoutToBreak(session, pathArr)) {
-            all.splice(2, 0, { id: 'breakLayout', label: vscode.l10n.t('Break Layout'), enabled: true });
+        const edit: MenuItem[] = [];
+        if (tab === undefined) {
+            const canCopy = this.clipboardSelection(session, selection).size > 0;
+            if (!isRoot) {
+                edit.push({ id: 'cut', label: vscode.l10n.t('Cut'), enabled: canCopy },
+                    { id: 'copy', label: vscode.l10n.t('Copy'), enabled: canCopy });
+            }
+            edit.push({ id: 'paste', label: vscode.l10n.t('Paste'), enabled: hasClipboard && !!this.pasteTarget(session, pathArr) });
+            const ancestors = pathArr.flatMap((_, i) => {
+                const path = pathArr.slice(0, i);
+                const ancestor = session.flatByPath.get(path.join('.'));
+                return ancestor && !ancestor.internal ? [{ id: 'selectAncestorPath', label: ancestor.name || ancestor.cls, enabled: true, path }] : [];
+            }).reverse();
+            if (ancestors.length) { edit.push({ id: 'selectAncestor', label: vscode.l10n.t('Select Ancestor'), enabled: true, items: ancestors }); }
+            edit.push({ id: 'selectAll', label: vscode.l10n.t('Select All'), enabled: session.flat.some(w => w.path.length && !w.internal && w.visible !== false) });
+            if (!isRoot && (!page || page.containerPath.length === pathArr.length)) {
+                edit.push({ id: 'delete', label: count > 1 ? vscode.l10n.t('Delete the {0} selected widgets', count)
+                    : vscode.l10n.t('Delete widget'), enabled: true });
+            }
         }
-        // Items that do not apply are not shown at all (a greyed out "Edit text" on a combo box
-        // is pointless, and so is a greyed out "Delete widget" on the root).
-        const shown = all.filter((it) => it.enabled || it.sep);
-        while (shown.length > 0 && shown[0].sep) { shown.shift(); }
-        while (shown.length > 0 && shown[shown.length - 1].sep) { shown.pop(); }
-        return shown;
+        const groups: MenuItem[][] = [tasks.filter(it => it.enabled || it.sep), pages.length
+            ? [{ id: 'pageActions', label: vscode.l10n.t('Page'), enabled: true, items: pages }] : [], arrangement, edit,
+        layout.length ? [{ id: 'layoutActions', label: vscode.l10n.t('Lay out'), enabled: true, items: layout }] : [],
+        [{ id: 'reveal', label: vscode.l10n.t('Go to source'), enabled: !!line },
+            { id: 'props', label: vscode.l10n.t('Properties'), enabled: true }].filter(it => it.enabled)];
+        const shown = groups.filter(group => group.length).flatMap((group, i) =>
+            i ? [{ id: 'sep', label: '', enabled: false, sep: true }, ...group] : group);
+        return shown.filter((it, i) => !it.sep || (i > 0 && !shown[i - 1].sep && shown.slice(i + 1).some((next) => !next.sep)));
     }
 
     /**
@@ -2584,7 +2667,9 @@ export class PreviewManager implements vscode.Disposable {
     }
 
     /** Delete widgets (all of them at once, one write, one undo step) */
-    private async deleteWidgets(session: Session, paths: number[][]): Promise<void> {
+    private async deleteWidgets(
+        session: Session, paths: number[][], snapshot?: { text: string; index: UiIndex },
+    ): Promise<void> {
         if (paths.length === 1) {
             const page = this.pageContextFor(session, paths[0]);
             if (page && page.containerPath.length < paths[0].length) {
@@ -2592,7 +2677,7 @@ export class PreviewManager implements vscode.Disposable {
                 return;
             }
         }
-        const { text, index } = await this.freshIndex(session);
+        const { text, index } = snapshot ?? await this.freshIndex(session);
         const targets = [...new Set(paths.flatMap((path) => {
             const widget = path.length ? this.uiWidgetFor(session, path, index) : undefined;
             return widget ? [widget] : [];

@@ -1462,15 +1462,20 @@ body.dragging * {
 .ctx-menu {
     position: fixed;
     z-index: 200;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: calc(100vw - 8px);
     max-height: calc(100vh - 8px);
     overflow-y: auto;
-    min-width: 140px;
+    min-width: min(140px, calc(100vw - 8px));
     padding: 4px;
     border-radius: 4px;
     background: var(--vscode-menu-background, #252526);
     border: 1px solid var(--vscode-menu-border, #454545);
     box-shadow: 0 6px 20px rgba(0, 0, 0, .45);
 }
+
+.ctx-menu-child { z-index: 201; }
 
 .ctx-item {
     display: block;
@@ -1483,9 +1488,12 @@ body.dragging * {
     border: none;
     border-radius: 3px;
     cursor: pointer;
+    overflow-wrap: anywhere;
 }
 
-.ctx-item:hover:not(:disabled) {
+.ctx-item:hover:not(:disabled),
+.ctx-item:focus-visible,
+.ctx-item[aria-expanded="true"] {
     background: var(--vscode-menu-selectionBackground, #094771);
     color: var(--vscode-menu-selectionForeground, #fff);
 }
@@ -1493,6 +1501,12 @@ body.dragging * {
 .ctx-item:disabled {
     opacity: .4;
     cursor: default;
+}
+
+.ctx-submenu::after {
+    content: '›';
+    float: right;
+    margin-left: 12px;
 }
 
 .ctx-sep {

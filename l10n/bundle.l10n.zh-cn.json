@@ -1,4 +1,11 @@
 {
+  "Cut": "剪切",
+  "Copy": "复制",
+  "Paste": "粘贴",
+  "Page": "页面",
+  "Lay out": "布局",
+  "Select All": "全选",
+  "Select Ancestor": "选择上级",
   "Add node": "添加节点",
   "Add child": "添加子节点",
   "Delete node": "删除节点",

@@ -2257,7 +2257,7 @@
     });
 
     window.addEventListener('mousedown', (e) => {
-        if (!menuEl?.contains(e.target)) { hideMenu(); }
+        if (!menuEl?.contains(e.target) && !submenuEl?.contains(e.target)) { hideMenu(); }
         if (itemDlg && !itemDlg.card.contains(e.target)) { closeItemDialog(); }
     }, true);
     window.addEventListener('blur', () => {
@@ -3813,6 +3813,7 @@
     }, { passive: false });
 
     window.addEventListener('resize', () => {
+        if (menuEl || state.menuAt) { hideMenu(); }
         if (state.autoFit) { fitZoom(); }
     });
 
@@ -3871,10 +3872,22 @@
     // ----------------------------------------------------------- context menu
 
     let menuEl = null;
+    let submenuEl = null;
+    let submenuTrigger = null;
+    let submenuCloseTimer;
     let menuRequest = 0;
+
+    function hideSubmenu() {
+        clearTimeout(submenuCloseTimer);
+        submenuTrigger?.setAttribute('aria-expanded', 'false');
+        if (submenuEl?.parentNode) { submenuEl.parentNode.removeChild(submenuEl); }
+        submenuEl = null;
+        submenuTrigger = null;
+    }
 
     function hideMenu() {
         state.menuAt = null;
+        hideSubmenu();
         if (!menuEl) { return; }
         if (menuEl.parentNode && menuEl.parentNode.removeChild) {
             menuEl.parentNode.removeChild(menuEl);
@@ -3882,37 +3895,119 @@
         menuEl = null;
     }
 
+    function positionMenu(menu, x, y, trigger) {
+        const margin = 4;
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        let bounds = menu.getBoundingClientRect();
+        if (trigger) {
+            const parent = menuEl.getBoundingClientRect();
+            const right = vw - parent.left - parent.width - margin;
+            const left = parent.left - margin;
+            const openRight = right >= bounds.width || (left < bounds.width && right >= left);
+            const room = openRight ? right : left;
+            if (room < bounds.width && room >= 80) {
+                menu.style.minWidth = '0';
+                menu.style.maxWidth = room + 'px';
+                bounds = menu.getBoundingClientRect();
+            }
+            x = openRight ? parent.left + parent.width - 1 : parent.left - bounds.width + 1;
+            y = trigger.getBoundingClientRect().top - margin;
+        }
+        menu.style.left = Math.max(margin, Math.min(x, vw - bounds.width - margin)) + 'px';
+        menu.style.top = Math.max(margin, Math.min(y, vh - bounds.height - margin)) + 'px';
+    }
+
     function showMenu(x, y, items, path, paths, tab) {
         hideMenu();
-        // No usable item -> do not open (an empty menu looks worse than none)
         if (!items.some((it) => !it.sep && it.enabled)) { return; }
-        const m = elNew('div', 'ctx-menu');
-        m.addEventListener('mousedown', (e) => e.stopPropagation());
-        for (const it of items) {
-            if (it.sep) { m.appendChild(elNew('div', 'ctx-sep')); continue; }
-            const b = elNew('button', 'ctx-item', it.label);
-            b.disabled = !it.enabled;
-            b.addEventListener('click', () => {
-                hideMenu();
-                // "Properties" only switches the sidebar, the extension is not involved
-                if (it.id === 'props') {
-                    setSidePane('props');
-                    return;
-                }
-                vscode.postMessage({ type: 'menuAction', id: it.id, path, paths, tab });
-            });
-            m.appendChild(b);
+        function activate(it) {
+            hideMenu();
+            if (it.id === 'selectAll') { selectAllWidgets(); return; }
+            if (it.id === 'selectAncestorPath') { pick(it.path, false); return; }
+            if (it.id === 'props') { setSidePane('props'); return; }
+            vscode.postMessage({ type: 'menuAction', id: it.id, path, paths, tab });
         }
-        document.body.appendChild(m);
-        m.style.left = x + 'px';
-        m.style.top = y + 'px';
-        // Pull the menu back in when it would leave the window
-        const r = m.getBoundingClientRect ? m.getBoundingClientRect() : { width: 0, height: 0 };
-        const vw = window.innerWidth || 0;
-        const vh = window.innerHeight || 0;
-        if (r.width && x + r.width > vw) { m.style.left = Math.max(0, vw - r.width - 4) + 'px'; }
-        if (r.height && y + r.height > vh) { m.style.top = Math.max(0, vh - r.height - 4) + 'px'; }
-        menuEl = m;
+        function openSubmenu(it, button, focus) {
+            clearTimeout(submenuCloseTimer);
+            if (submenuTrigger !== button) {
+                hideSubmenu();
+                if (!it.enabled || !it.items?.length) { return; }
+                submenuTrigger = button;
+                button.setAttribute('aria-expanded', 'true');
+                submenuEl = buildMenu(it.items, button);
+                document.body.appendChild(submenuEl);
+                positionMenu(submenuEl, x, y, button);
+            }
+            if (focus) {
+                Array.from(submenuEl.children).find(node => node.tagName === 'BUTTON' && !node.disabled)?.focus();
+            }
+        }
+        function buildMenu(entries, trigger) {
+            const menu = elNew('div', trigger ? 'ctx-menu ctx-menu-child' : 'ctx-menu');
+            menu.setAttribute('role', 'menu');
+            if (trigger) { menu.setAttribute('aria-label', trigger.textContent); }
+            menu.addEventListener('mousedown', (e) => e.stopPropagation());
+            const buttons = [];
+            for (const it of entries) {
+                if (it.sep) {
+                    const sep = elNew('div', 'ctx-sep');
+                    sep.setAttribute('role', 'separator');
+                    menu.appendChild(sep);
+                    continue;
+                }
+                const b = elNew('button', 'ctx-item', it.label);
+                b.setAttribute('role', 'menuitem');
+                b.tabIndex = -1;
+                b.disabled = !it.enabled;
+                if (it.items) {
+                    b.classList.add('ctx-submenu');
+                    b.setAttribute('aria-haspopup', 'menu');
+                    b.setAttribute('aria-expanded', 'false');
+                }
+                b.addEventListener('click', () => {
+                    if (it.items) { openSubmenu(it, b, true); } else { activate(it); }
+                });
+                b.addEventListener('pointerenter', () => {
+                    clearTimeout(submenuCloseTimer);
+                    if (trigger || b === submenuTrigger) { return; }
+                    if (it.enabled && it.items?.length) {
+                        openSubmenu(it, b, false);
+                    } else if (submenuEl) {
+                        // Give the pointer time to cross a plain row on its way to the open submenu.
+                        submenuCloseTimer = setTimeout(hideSubmenu, 130);
+                    }
+                });
+                menu.appendChild(b);
+                if (it.enabled) { buttons.push(b); }
+            }
+            menu.addEventListener('pointerenter', () => { if (trigger) { clearTimeout(submenuCloseTimer); } });
+            if (!trigger) { menu.addEventListener('scroll', hideSubmenu); }
+            menu.addEventListener('keydown', (e) => {
+                const i = buttons.indexOf(e.target);
+                e.stopPropagation();
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    if (!trigger) { hideSubmenu(); }
+                    const next = i < 0 ? 0 : (i + buttons.length + (e.key === 'ArrowDown' ? 1 : -1)) % buttons.length;
+                    buttons[next]?.focus();
+                } else if (e.key === 'ArrowRight' && e.target?.classList.contains('ctx-submenu')) {
+                    e.preventDefault();
+                    e.target.click();
+                } else if (e.key === 'Escape' || (trigger && e.key === 'ArrowLeft')) {
+                    e.preventDefault();
+                    if (trigger) { hideSubmenu(); trigger.focus(); }
+                    else { hideMenu(); ensureFocus(); }
+                } else if (e.key === 'Tab') {
+                    hideMenu();
+                }
+            });
+            return menu;
+        }
+        menuEl = buildMenu(items);
+        document.body.appendChild(menuEl);
+        positionMenu(menuEl, x, y);
+        Array.from(menuEl.children).find(node => node.tagName === 'BUTTON' && !node.disabled)?.focus({ preventScroll: true });
     }
 
     /** Ask the extension for the menu items (it knows what the widget supports) */
@@ -4061,6 +4156,17 @@
         }
         const ctrl = e.ctrlKey || e.metaKey;
         const key = String(e.key || '').toLowerCase();
+
+        if (ctrl && !e.altKey && !e.shiftKey && ['x', 'c', 'v'].includes(key)
+            && !e.target?.closest?.('[role="dialog"]') && !drag && !band && !state.paletteDrag) {
+            if (key !== 'v' && ![...state.selected].some(Boolean)) { return; }
+            e.preventDefault();
+            e.stopPropagation();
+            hideMenu();
+            vscode.postMessage({ type: 'menuAction', id: { x: 'cut', c: 'copy', v: 'paste' }[key],
+                path: state.primary ?? [], paths: [...state.selected].map(keyToPath) });
+            return;
+        }
 
         if (ctrl && key === 'a' && !e.altKey && !e.shiftKey) {
             e.preventDefault();

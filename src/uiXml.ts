@@ -55,6 +55,10 @@ export function escapeXml(s: string): string {
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function escapeXmlAttribute(value: string): string {
+    return escapeXml(value).replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+
 export function parseXml(source: string, strict = false): XmlNode | null {
     const n = source.length;
     let i = 0;
@@ -380,6 +384,19 @@ export function qrcEntries(source: string): { file: string; resource: string }[]
             const resource = posix.normalize(('/' + (group.attrs.prefix ?? '') + '/' + alias).replace(/\\/g, '/'));
             return [{ file, resource: ':' + resource }];
         }));
+}
+
+export function includeUiResource(source: string, root: XmlNode, location: string): string {
+    const resources = root.children.find((node) => node.tag === 'resources');
+    const node = resources ?? root;
+    const indent = indentOf(source, node.start);
+    const include = `<include location="${escapeXmlAttribute(location)}"/>`;
+    const expanded = resources && expandEmptyElement(source, resources, indent + ' ' + include);
+    if (expanded) { return expanded; }
+    const close = source.lastIndexOf('</', node.end - 1);
+    if (close < node.openEnd) { return source; }
+    const entry = resources ? ` ${include}` : ` <resources>\n  ${indent}${include}\n ${indent}</resources>`;
+    return source.slice(0, close) + entry + '\n' + indent + source.slice(close);
 }
 
 const SUPPORTED_KINDS = new Set([
@@ -1132,9 +1149,175 @@ function insertWidgetBlocks(
     return { text: setXmlNodeAttribute(inserted.text, layout, 'stretch', stretch.join(',')) };
 }
 
+const clipboardRootName = '__qt_fake_top_level';
+const namedObjects = new Set(['widget', 'layout', 'spacer', 'action', 'actiongroup', 'buttongroup']);
+
+function mapClipboardAssets(xml: string, mapPath: (location: string) => string): string {
+    const root = parseXml(xml);
+    if (!root) { return xml; }
+    const ranges: Array<{ start: number; end: number; replacement: string }> = [];
+    const visit = (node: XmlNode, parent?: XmlNode) => {
+        if ((node.tag === 'pixmap' || node.tag === 'iconset') && node.attrs.resource) {
+            ranges.push({ start: node.start, end: node.openEnd, replacement:
+                xmlOpeningWithAttribute(xml.slice(node.start, node.openEnd), 'resource', mapPath(node.attrs.resource)) });
+        }
+        const value = node.text.trim();
+        if ((node.tag === 'pixmap' || node.tag === 'iconset' || parent?.tag === 'iconset')
+            && !node.children.length && value && !/^(?::\/|[a-z][a-z\d+.-]+:)/i.test(value)) {
+            const end = xml.lastIndexOf('</', node.end - 1);
+            const mapped = mapPath(value);
+            if (end >= node.openEnd && mapped !== value) {
+                ranges.push({ start: node.openEnd, end, replacement: escapeXml(mapped) });
+            }
+        }
+        node.children.forEach(child => visit(child, node));
+    };
+    visit(root);
+    return rewriteRanges(xml, ranges);
+}
+
+/** Qt Designer's clipboard stores the selected widgets under a synthetic root. */
+export function copyWidgets(
+    source: string, selection: Array<{ widget: UiWidget; rect?: string }>, resourcePath: (location: string) => string,
+): string {
+    const root = parseXml(source);
+    if (!root) { return ''; }
+    const blocks = selection.filter(({ widget }) => !selection.some(({ widget: parent }) =>
+        parent !== widget && parent.node.start < widget.node.start && parent.node.end >= widget.node.end));
+    if (!blocks.length) { return ''; }
+    const widgets = blocks.map(({ widget, rect }) => {
+        const fragment = source.slice(widget.node.start, widget.node.end);
+        if (!rect) { return mapClipboardAssets(fragment, resourcePath); }
+        const wrapped = '<ui>' + fragment + '</ui>';
+        const entry = indexUi(parseXml(wrapped)).ordered[0];
+        const updated = entry && setWidgetProperty(wrapped, entry, 'geometry', 'rect', rect).text;
+        return mapClipboardAssets(updated ? updated.slice(4, -5) : fragment, resourcePath);
+    });
+    const classes = new Set<string>();
+    const visit = (node: XmlNode) => {
+        if (node.tag === 'widget') { classes.add(node.attrs.class); }
+        node.children.forEach(visit);
+    };
+    blocks.forEach(({ widget }) => visit(widget.node));
+    const customWidgets = root.children.find((node) => node.tag === 'customwidgets')?.children ?? [];
+    const custom = customWidgets.filter((node) => classes.has(childText(node, 'class')))
+        .map((node) => source.slice(node.start, node.end));
+    const resources = widgets.some(xml => xml.includes(':/') || xml.includes('resource='))
+        ? root.children.find((node) => node.tag === 'resources')?.children ?? [] : [];
+    const qrc = resources.filter((node) => node.tag === 'include' && node.attrs.location)
+        .map((node) => '<include location="' + escapeXmlAttribute(resourcePath(node.attrs.location)) + '"/>');
+    return [
+        '<?xml version="1.0" encoding="UTF-8"?>', '<ui version="4.0">',
+        '<widget name="' + clipboardRootName + '">', ...widgets, '</widget>',
+        ...(custom.length ? ['<customwidgets>', ...custom, '</customwidgets>'] : []),
+        ...(qrc.length ? ['<resources>', ...qrc, '</resources>'] : []),
+        '</ui>',
+    ].join('\n');
+}
+
+export function readWidgetClipboard(source: string): XmlNode | undefined {
+    if (!source || /<!DOCTYPE/i.test(source)) { return undefined; }
+    const ui = parseXml(source, true);
+    const wrapper = ui?.children.find((node) => node.tag === 'widget');
+    const widgets = wrapper?.children.filter((node) => node.tag === 'widget') ?? [];
+    return ui?.tag === 'ui' && wrapper?.attrs.name === clipboardRootName
+        && widgets.length && widgets.every((node) => node.attrs.class && node.attrs.class !== 'Spacer' && node.attrs.name)
+        ? ui : undefined;
+}
+
+export function pasteWidgets(
+    source: string, target: UiWidget, clipboard: string, ui: XmlNode, offset: number,
+    resourcePath: (location: string) => string,
+): EditResult {
+    const root = parseXml(source, true);
+    if (!root) { return {}; }
+    const occupied = new Set<string>();
+    const visit = (node: XmlNode, callback: (node: XmlNode, parent?: XmlNode) => void, parent?: XmlNode) => {
+        callback(node, parent);
+        node.children.forEach((child) => visit(child, callback, node));
+    };
+    visit(root, (node) => { if (namedObjects.has(node.tag) && node.attrs.name) { occupied.add(node.attrs.name); } });
+    const widgets = ui.children.find((node) => node.tag === 'widget')!.children
+        .filter((node) => node.tag === 'widget' && node.attrs.class && node.attrs.name);
+    if (!widgets.length) { return {}; }
+    const names = new Map<string, string>();
+    const assigned = new Map<XmlNode, string>();
+    for (const widget of widgets) {
+        visit(widget, (node) => {
+            const original = node.attrs.name;
+            if (!namedObjects.has(node.tag) || !original) { return; }
+            let name = original;
+            const base = original.replace(/_\d+$/, '');
+            for (let suffix = 2; occupied.has(name); suffix++) { name = base + '_' + suffix; }
+            occupied.add(name);
+            assigned.set(node, name);
+            if (!names.has(original)) { names.set(original, name); }
+        });
+    }
+    const indent = indentOf(source, target.node.start) + ' ';
+    const targetLayout = target.node.children.find((node) => node.tag === 'layout');
+    const coords = (widget: XmlNode) => widget.children.find((node) => node.tag === 'property'
+        && node.attrs.name === 'geometry')?.children.find((node) => node.tag === 'rect');
+    const xy = (rect: XmlNode | undefined, axis: string) => Number(rect ? childText(rect, axis) : '') || 0;
+    const positions = new Set(target.node.children.filter((node) => node.tag === 'widget').map((node) =>
+        xy(coords(node), 'x') + ',' + xy(coords(node), 'y')));
+    let shift = Math.max(1, offset);
+    while (!targetLayout && widgets.some((widget) =>
+        positions.has((xy(coords(widget), 'x') + shift) + ',' + (xy(coords(widget), 'y') + shift)))) {
+        shift += Math.max(1, offset);
+    }
+    const blocks = widgets.map((widget) => {
+        const ranges: Array<{ start: number; end: number; replacement: string }> = [];
+        const replace = (start: number, end: number, replacement: string) =>
+            ranges.push({ start: start - widget.start, end: end - widget.start, replacement });
+        visit(widget, (node, parent) => {
+            const name = assigned.get(node) ?? (node.tag === 'addaction' ? names.get(node.attrs.name) : undefined);
+            if (name && name !== node.attrs.name) {
+                replace(node.start, node.openEnd,
+                    xmlOpeningWithAttribute(clipboard.slice(node.start, node.openEnd), 'name', name));
+            }
+            const reference = node.tag === 'zorder' || (node.tag === 'cstring' && parent?.tag === 'property'
+                && parent.attrs.name === 'buddy');
+            const next = reference ? names.get(node.text.trim()) : undefined;
+            if (next && next !== node.text.trim()) {
+                replace(node.openEnd, clipboard.lastIndexOf('</', node.end - 1), escapeXml(next));
+            }
+        });
+        const xml = mapClipboardAssets(rewriteRanges(clipboard.slice(widget.start, widget.end), ranges), resourcePath);
+        if (targetLayout) { return indent + xml; }
+        const wrapped = '<ui>' + xml + '</ui>';
+        const entry = indexUi(parseXml(wrapped)).ordered[0];
+        const rect = coords(widget);
+        const value = [xy(rect, 'x') + shift, xy(rect, 'y') + shift, xy(rect, 'width') || 80, xy(rect, 'height') || 24];
+        const positioned = setWidgetProperty(wrapped, entry, 'geometry', 'rect', value.join(',')).text;
+        return indent + (positioned?.slice(4, -5) ?? xml);
+    });
+    let next = insertWidgetBlocks(source, target, blocks).text;
+    if (next === undefined) { return {}; }
+    const custom = ui.children.find((node) => node.tag === 'customwidgets')?.children ?? [];
+    let parsed = parseXml(next, true);
+    if (!parsed) { return {}; }
+    const customList = parsed.children.find((node) => node.tag === 'customwidgets');
+    const existing = new Set(customList?.children.map((node) => childText(node, 'class')));
+    const additions = custom.filter((node) => node.tag === 'customwidget' && !existing.has(childText(node, 'class')));
+    if (additions.length) {
+        const xml = additions.map((node) => clipboard.slice(node.start, node.end)).join('\n');
+        next = insertChildXml(next, customList ?? parsed, customList ? xml : '<customwidgets>\n' + xml + '\n</customwidgets>').text;
+        if (next === undefined) { return {}; }
+    }
+    for (const include of ui.children.find((node) => node.tag === 'resources')?.children ?? []) {
+        if (include.tag !== 'include' || !include.attrs.location) { continue; }
+        parsed = parseXml(next, true);
+        if (!parsed) { return {}; }
+        const location = resourcePath(include.attrs.location);
+        if (!indexUi(parsed).qrcIncludes.includes(location)) { next = includeUiResource(next, parsed, location); }
+    }
+    return parseXml(next, true) ? { text: next } : {};
+}
+
 function xmlOpeningWithAttribute(opening: string, name: string, value: string): string {
     const attribute = new RegExp('(\\s' + name + '\\s*=\\s*)(["\'])(.*?)\\2');
-    const escaped = escapeXml(value).replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+    const escaped = escapeXmlAttribute(value);
     return attribute.test(opening)
         ? opening.replace(attribute, (_, prefix, quote) => prefix + quote + escaped + quote)
         : opening.replace(/(\s*\/?>)$/, (_, end) => ' ' + name + '="' + escaped + '"' + end);

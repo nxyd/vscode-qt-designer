@@ -1,4 +1,11 @@
 {
+  "Cut": "Cut",
+  "Copy": "Copy",
+  "Paste": "Paste",
+  "Page": "Page",
+  "Lay out": "Lay out",
+  "Select All": "Select All",
+  "Select Ancestor": "Select Ancestor",
   "Add node": "Add node",
   "Add child": "Add child",
   "Delete node": "Delete node",

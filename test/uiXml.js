@@ -563,6 +563,40 @@ console.log('\nStructured properties and item matrices');
         'palette', 'palette', '<palette><active></palette>').error);
 }
 
+console.log('\nWidget clipboard');
+{
+    const source = '<ui><widget class="QWidget" name="form"><widget class="CustomPanel" name="panel">'
+        + '<widget class="QLabel" name="label"><property name="pixmap"><pixmap>images/logo.png</pixmap></property>'
+        + '<property name="buddy"><cstring>entry</cstring></property></widget>'
+        + '<widget class="QLineEdit" name="entry"/><zorder>label</zorder></widget>'
+        + '<widget class="QPushButton" name="button"><property name="icon"><iconset resource="icons.qrc">'
+        + '<normaloff>:/icons/ok.png</normaloff></iconset></property></widget></widget>'
+        + '<customwidgets><customwidget><class>CustomPanel</class><extends>QWidget</extends>'
+        + '<header>custompanel.h</header></customwidget></customwidgets><resources><include location="icons.qrc"/></resources></ui>';
+    const sourceIndex = index(source);
+    const selection = ['panel', 'label', 'button'].map(name => ({ widget: sourceIndex.widgets.get(name)[0] }));
+    const clipboard = uiXml.copyWidgets(source, selection, file => '/original/' + file);
+    const decoded = uiXml.readWidgetClipboard(clipboard);
+    ok('only a valid Qt Designer clipboard document is accepted',
+        decoded && !uiXml.readWidgetClipboard(source) && !uiXml.readWidgetClipboard('<!DOCTYPE ui>' + clipboard));
+    eq('selecting a parent and its child copies the child once',
+        decoded?.children.find(node => node.tag === 'widget')?.children.map(node => node.attrs.name), ['panel', 'button']);
+    const destination = '<ui><widget class="QWidget" name="main"><layout class="QGridLayout" name="grid">'
+        + '<item row="0" column="0"><widget class="QLineEdit" name="entry"/></item></layout></widget></ui>';
+    const pasted = uiXml.pasteWidgets(destination, index(destination).ordered[0], clipboard, decoded, 10,
+        file => file.replace('/original/', '../original/')).text;
+    const pastedIndex = index(pasted);
+    eq('multiple widgets are placed in successive free layout rows',
+        ['panel', 'button'].map(name => pastedIndex.widgets.get(name)?.[0]?.layoutItem?.attrs.row), ['1', '2']);
+    ok('renaming a pasted descendant also updates clipboard-local references',
+        pastedIndex.widgets.has('entry_2') && pasted.includes('<cstring>entry_2</cstring>'));
+    ok('relative images and resource declarations stay valid in the destination form',
+        pasted.includes('<pixmap>../original/images/logo.png</pixmap>')
+        && pasted.includes('resource="../original/icons.qrc"') && pasted.includes(':/icons/ok.png')
+        && pastedIndex.qrcIncludes.includes('../original/icons.qrc'));
+    eq('the destination receives the custom widget definition', pastedIndex.customWidgets.CustomPanel, 'QWidget');
+}
+
 console.log('');
 if (failures) {
     console.log(`x ${failures} failed`);
