@@ -3185,7 +3185,6 @@ export class PreviewManager implements vscode.Disposable {
   <header id="bar">
     <span id="title" class="title">Qt Designer</span>
     <span id="meta" class="meta"></span>
-    <span class="grow"></span>
     <div class="grid-tools" role="group" aria-label="${vscode.l10n.t('Canvas grid')}">
       <button id="gridToggle" type="button" aria-label="${vscode.l10n.t('Show grid')}" aria-pressed="true" title="${vscode.l10n.t('Show or hide the grid')}">
         ${toolbarIcon('M3 3h.01M8 3h.01M13 3h.01M3 8h.01M8 8h.01M13 8h.01M3 13h.01M8 13h.01M13 13h.01')}
@@ -3213,16 +3212,17 @@ export class PreviewManager implements vscode.Disposable {
     <span id="selCount" class="sel-count">${vscode.l10n.t('Nothing selected')}</span>
     <span class="grow"></span>
     <div id="textAlign" class="align-tools" role="group" aria-label="${vscode.l10n.t('Text alignment')}" hidden>
-      <span class="align-label">${vscode.l10n.t('Text')}</span>
       ${toolbarButton('ta', 'left', vscode.l10n.t('Text left'), 'M3 3.5h10M3 6.5h6M3 9.5h10M3 12.5h6')}
       ${toolbarButton('ta', 'hcenter', vscode.l10n.t('Text centered'), 'M3 3.5h10M5 6.5h6M3 9.5h10M5 12.5h6')}
       ${toolbarButton('ta', 'right', vscode.l10n.t('Text right'), 'M3 3.5h10M7 6.5h6M3 9.5h10M7 12.5h6')}
     </div>
     <div id="layoutTools" class="layout-tools" hidden>
-      <div class="align-tools" role="group" aria-label="${vscode.l10n.t('Widget alignment')}">
+      <div class="align-tools" role="group" aria-label="${vscode.l10n.t('Horizontal widget alignment')}">
         ${toolbarButton('align', 'left', vscode.l10n.t('Align left'), 'M3 2v12M5 4h6v3H5zM5 9h9v3H5z')}
         ${toolbarButton('align', 'hcenter', vscode.l10n.t('Align horizontal center'), 'M8 2v2m0 3v2m0 3v2M4 4h8v3H4zM2 9h12v3H2z')}
         ${toolbarButton('align', 'right', vscode.l10n.t('Align right'), 'M13 2v12M5 4h6v3H5zM2 9h9v3H2z')}
+      </div>
+      <div class="align-tools" role="group" aria-label="${vscode.l10n.t('Vertical widget alignment')}">
         ${toolbarButton('align', 'top', vscode.l10n.t('Align top'), 'M2 3h12M4 5h3v6H4zM9 5h3v9H9z')}
         ${toolbarButton('align', 'vcenter', vscode.l10n.t('Align vertical center'), 'M2 8h2m3 0h2m3 0h2M4 4h3v8H4zM9 2h3v12H9z')}
         ${toolbarButton('align', 'bottom', vscode.l10n.t('Align bottom'), 'M2 13h12M4 5h3v6H4zM9 2h3v9H9z')}
@@ -3868,10 +3868,10 @@ function toolbarIcon(data: string): string {
     return `<svg class="toolbar-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${data}"/></svg>`;
 }
 
+/** Icon-only button: the label lives in `title` / `aria-label`, the SVG is decorative. */
 function toolbarButton(action: 'ta' | 'align', id: string, label: string, icon: string): string {
-    const caption = action === 'align' ? `<span>${label}</span>` : '';
     const pressed = action === 'ta' ? ' aria-pressed="false"' : '';
-    return `<button type="button" data-${action}="${id}" aria-label="${label}" title="${label}"${pressed}>${toolbarIcon(icon)}${caption}</button>`;
+    return `<button type="button" data-${action}="${id}" aria-label="${label}" title="${label}"${pressed}>${toolbarIcon(icon)}</button>`;
 }
 
 /** One widget-box row: a class plus the variant properties that make it distinct. */

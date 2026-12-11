@@ -56,13 +56,13 @@ body {
 }
 
 #bar .meta {
+    flex: 1 1 0;
+    min-width: 0;
     color: var(--vscode-descriptionForeground, #999);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
-
-#bar .grow { flex: 1 1 auto; min-width: 0; }
 
 #bar button {
     display: inline-flex;
@@ -611,17 +611,22 @@ body.banding .hotspot { cursor: crosshair; }
     align-items: center;
     gap: 3px;
     padding: 2px 10px;
-    min-height: 28px;
+    height: 38px;
     border-bottom: 1px solid var(--vscode-panel-border, #333);
     background: var(--vscode-editor-background, #1e1e1e);
     user-select: none;
-    flex-wrap: wrap;
-    row-gap: 2px;
+    overflow: auto hidden;
+    scrollbar-width: thin;
 }
 
 #alignBar .sel-count {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 40%;
     color: var(--vscode-descriptionForeground, #999);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 #alignBar .grow { flex: 1 1 auto; }
@@ -629,8 +634,8 @@ body.banding .hotspot { cursor: crosshair; }
 #alignBar .align-tools,
 #alignBar .layout-tools {
     display: flex;
+    flex: 0 0 auto;
     align-items: center;
-    flex-wrap: wrap;
     gap: 2px;
 }
 
@@ -641,9 +646,9 @@ body.banding .hotspot { cursor: crosshair; }
     padding-left: 4px;
 }
 
-#alignBar .align-label {
-    margin: 0 3px;
-    color: var(--vscode-descriptionForeground, #999);
+#alignBar button:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder, #3794ff);
+    outline-offset: -1px;
 }
 
 #alignBar button {
@@ -651,12 +656,12 @@ body.banding .hotspot { cursor: crosshair; }
     align-items: center;
     justify-content: center;
     height: var(--toolbar-control-height);
-    gap: 3px;
+    min-width: 28px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--vscode-foreground, #ccc);
     border-radius: 3px;
-    padding: 0 6px;
+    padding: 0 5px;
     font: inherit;
     cursor: pointer;
     white-space: nowrap;
@@ -668,12 +673,6 @@ body.banding .hotspot { cursor: crosshair; }
 
 #alignBar [hidden] {
     display: none;
-}
-
-@media (max-width: 1000px) {
-    #alignBar button[data-align] span {
-        display: none;
-    }
 }
 
 
@@ -1475,14 +1474,9 @@ textarea.inline-edit {
         border-top: 1px solid var(--vscode-panel-border, #333);
     }
 
-    /* 窄面板下工具栏按钮自然换行，不要靠 .grow 把按钮整体挤到下一行 */
     #bar {
         gap: 3px 6px;
         padding: 3px 8px;
-    }
-
-    #bar .grow {
-        display: none;
     }
 
     #bar button {
@@ -1494,7 +1488,6 @@ textarea.inline-edit {
         padding: 2px 6px;
     }
 
-    /* 窄面板下不右对齐，按钮自然换行，否则 .grow 会独占第一行 */
     #alignBar .grow {
         display: none;
     }

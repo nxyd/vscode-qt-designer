@@ -367,7 +367,8 @@ async function main() {
             /flex:\s*0 0 auto/.test(block('#bar button')));
         check('#bar title can shrink to an ellipsis',
             /text-overflow:\s*ellipsis/.test(block('#bar .title')));
-        check('#alignBar wraps too', /flex-wrap:\s*wrap/.test(block('#alignBar')));
+        check('#alignBar scrolls horizontally at a stable height on narrow panels',
+            /overflow:\s*auto hidden/.test(block('#alignBar')) && /\bheight:\s*\d+px/.test(block('#alignBar')));
         // bold alone was too easy to miss: an explicitly set property also gets an asterisk marker
         // in the row gutter and the theme's "modified" colour
         const marker = block('.prop-modified::before');
@@ -1346,6 +1347,38 @@ async function main() {
     check('the canvas has a grid layer', panel.webview.html.includes('id="grid"'));
     check('the top bar has a grid size input', panel.webview.html.includes('id="gridInput"'));
     check('the align bar has text widgets and uses icons', /id="alignBar"[\s\S]+?id="textAlign"[\s\S]+?toolbar-icon/.test(panel.webview.html));
+    // The generated align bar: icon-only buttons, tooltips and grouped layout tools.
+    {
+        const html = panel.webview.html;
+        const at = html.indexOf('id="alignBar"');
+        const bar = at < 0 ? '' : html.slice(at, html.indexOf('<main', at));
+        const alignIn = (src) => [...src.matchAll(/data-align="([^"]*)"/g)].map((m) => m[1]);
+        const taIn = (src) => [...src.matchAll(/data-ta="([^"]*)"/g)].map((m) => m[1]);
+        const starts = [...bar.matchAll(/role="group"/g)].map((m) => m.index);
+        const groups = starts.map((i, n) => bar.slice(i, starts[n + 1] ?? bar.length));
+        const textGroup = groups.find((g) => taIn(g).length);
+        check('the align bar holds thirteen layout and three text buttons',
+            alignIn(bar).length === 13 && taIn(bar).length === 3,
+            `${alignIn(bar).length} align + ${taIn(bar).length} ta in ${groups.length} groups`);
+        check('the layout tools are four groups with the exact button order',
+            JSON.stringify(groups.filter((g) => g !== textGroup).map(alignIn)) === JSON.stringify([
+                ['left', 'hcenter', 'right'], ['top', 'vcenter', 'bottom'],
+                ['sameWidth', 'sameHeight', 'sameSize'],
+                ['hdistribute', 'vdistribute', 'hspaceEven', 'vspaceEven'],
+            ]) && groups.every((g) => /aria-label="[^"]/.test(g.slice(0, g.indexOf('<button')))),
+            groups.map((g) => alignIn(g).join(',')).join(' | '));
+        check('text alignment stays its own group away from the layout buttons',
+            !!textGroup && taIn(textGroup).join(',') === 'left,hcenter,right'
+            && !alignIn(textGroup).length && groups.filter((g) => taIn(g).length).length === 1);
+        const icons = [...bar.matchAll(/<button\b[^>]*data-(?:align|ta)="[^"]*"[^>]*>([\s\S]*?)<\/button>/g)];
+        const caption = (body) => body.replace(/<svg\b[\s\S]*?<\/svg>/g, '').replace(/<[^>]*>/g, '').trim();
+        const kept = (m) => /\stitle="[^"]/.test(m[0]) && /aria-label="[^"]/.test(m[0])
+            && /<svg\b/.test(m[0]) && caption(m[1]) === '';
+        const dropped = icons.filter((m) => !kept(m));
+        check('every align button is an icon that keeps its tooltip and accessible name',
+            icons.length === 16 && !dropped.length,
+            `${icons.length} buttons, ${dropped.length} wrong: ${dropped.map((m) => m[0].slice(0, 60)).join(' / ')}`);
+    }
     check('the top bar offers a style dropdown and a grid toggle',
         panel.webview.html.includes('id="previewStyle"') && panel.webview.html.includes('id="gridToggle"'));
     const peerPath = path.join(storageDir, 'toolbar-peer.ui');
