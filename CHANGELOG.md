@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.40
+
+- Introduce the original Qt Designer for VS Code extension icon.
+
 ## 0.2.39
 
 First public release.

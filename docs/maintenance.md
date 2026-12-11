@@ -31,9 +31,9 @@ npm exec -- vsce package --no-dependencies --allow-missing-repository \
 
 在发布者 `xiaoyongdong` 下为实际 GitHub 仓库和 `release.yml` 配置 Trusted Publishing。推送 `v*` 版本标签会自动触发工作流。工作流先分别用 Qt 5 和 Qt 6 测试，再核对标签与 `package.json` 的版本，生成 VSIX 并通过 OIDC 发布。市场页面的截图和文档链接固定在该版本标签。[VS Code 发布文档](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing)
 
-例如，版本为 `0.2.39` 时，先推送对应提交，再创建并推送标签：
+例如，版本为 `0.2.40` 时，先推送对应提交，再创建并推送标签：
 
 ```sh
-git tag v0.2.39
-git push origin v0.2.39
+git tag v0.2.40
+git push origin v0.2.40
 ```
