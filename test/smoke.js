@@ -1637,10 +1637,10 @@ async function main() {
         const previewPng = Buffer.from(preview?.png ?? '', 'base64');
         await commandPanel._receive({ type: 'addWidget', cls: 'QPushButton', defaults, path: [], x: 30, y: 90, exactPosition: true });
         const added = uiXml.indexUi(uiXml.parseXml(docTexts.get(ui) ?? '')).widgets.get('pushButton')?.[0];
-        check('drag preview and drop share the native palette footprint with an inherited 15-point font',
-            previewPng.length >= 24 && preview.height > 23
+        check('drag preview and drop share the native palette footprint despite an inherited 15-point font',
+            previewPng.length >= 24 && preview?.width === 75 && preview?.height === 23
             && previewPng.readUInt32BE(16) >= preview.width && previewPng.readUInt32BE(20) >= preview.height
-            && added?.props.get('geometry')?.value === `30,90,${preview.width},${preview.height}`
+            && added?.props.get('geometry')?.value === '30,90,75,23'
             && !added.props.has('font'));
         const styles = commandPanel._msgs.findLast((m) => m.type === 'render')?.payload.availableStyles ?? [];
         config['qtDesigner.style'] = styles.find((style) => /^windowsvista$/i.test(style)) ?? 'fusion';
@@ -2380,17 +2380,19 @@ async function main() {
         const aligned = uiXml.indexUi(uiXml.parseXml(docTexts.get(dropUi) ?? '')).widgets.get('label_2')?.[0];
         check('a drop aligned to a guide is saved without a second grid snap',
             aligned?.props.get('geometry')?.value.startsWith('31,30,') && aligned.parent?.attrs.name === 'box');
-        // Qt may expand the template to its native minimum size for the active style and font.
+        // widgetbox.xml gives the combo box a 67×22 template. The form font and the style sheet
+        // change how it is painted, never how large it is previewed and dropped.
         await dropPanel._receive({ type: 'palettePreview', cls: 'QComboBox', request: 13 });
         const comboPreview = dropPanel._msgs.findLast((m) => m.type === 'palettePreview' && m.request === 13);
         await dropPanel._receive({
             type: 'addWidget', cls: 'QComboBox', path: box.path, x: 200, y: 20, exactPosition: true,
         });
         const combo = uiXml.indexUi(uiXml.parseXml(docTexts.get(dropUi) ?? '')).widgets.get('comboBox')?.[0];
-        check('a combo box keeps its native palette preview size when dropped',
-            !!comboPreview?.png && comboPreview.width >= 41 && comboPreview.height >= 22
-            && combo?.props.get('geometry')?.value === `200,20,${comboPreview.width},${comboPreview.height}`,
-            combo ? combo.props.get('geometry')?.value : 'missing');
+        check('a combo box is previewed and dropped at the official 67×22 widget-box size',
+            !!comboPreview?.png && comboPreview.width === 67 && comboPreview.height === 22
+            && combo?.props.get('geometry')?.value === '200,20,67,22',
+            JSON.stringify({ preview: comboPreview && [comboPreview.width, comboPreview.height],
+                geometry: combo?.props.get('geometry')?.value ?? 'missing' }));
     }
     const buttonBoxBefore = docTexts.get(dropUi);
     await dropPanel._receive({ type: 'palettePreview', cls: 'QDialogButtonBox', request: 11 });
@@ -2574,6 +2576,65 @@ async function main() {
             templateCounts.join(',') + ' names=' + templateNames);
     }
     dropPanel.dispose();
+
+    // A large form font changes how a dragged button is painted, never how large it is dropped:
+    // widgetbox.xml declares 75×23 for QPushButton, so both the drag ghost and the <geometry>
+    // written on the drop follow that template instead of the live sizeHint of the big font.
+    {
+        const buttonDefaults = [['text', 'string', 'PushButton']];
+        const dropAtFont = async (tag, pointSize) => {
+            const ui = path.join(storageDir, `palette-footprint-${tag}.ui`);
+            fs.writeFileSync(ui, '<ui version="4.0"><class>Form</class><widget class="QWidget" name="Form">'
+                + '<property name="geometry"><rect><x>0</x><y>0</y><width>320</width><height>140</height></rect></property>'
+                + (pointSize ? '<property name="font"><font><pointsize>' + pointSize
+                    + '</pointsize></font></property>' : '')
+                + '<widget class="QGroupBox" name="host"><property name="geometry"><rect>'
+                + '<x>10</x><y>10</y><width>300</width><height>120</height></rect></property></widget>'
+                + '</widget><resources/><connections/></ui>', 'utf8');
+            const view = await openUi(ui);
+            const host = (view._msgs.find((m) => m.type === 'render')?.payload.widgets ?? [])
+                .find((w) => w.name === 'host');
+            await view._receive({ type: 'palettePreview', cls: 'QPushButton', defaults: buttonDefaults, request: 41 });
+            const preview = view._msgs.findLast((m) => m.type === 'palettePreview' && m.request === 41);
+            await view._receive({ type: 'addWidget', cls: 'QPushButton', defaults: buttonDefaults,
+                path: host ? host.path : [], x: 20, y: 30, exactPosition: true });
+            const stored = uiXml.indexUi(uiXml.parseXml(docTexts.get(ui) ?? '')).widgets.get('pushButton')?.[0];
+            // The render after the drop is asynchronous: give it the frame that carries the button.
+            await new Promise((r) => setTimeout(r, 450));
+            await view._receive({ type: 'refresh' });
+            const drawn = (view._msgs.findLast((m) => m.type === 'render')?.payload.widgets ?? [])
+                .find((w) => w.name === 'pushButton');
+            if (drawn) { await view._receive({ type: 'select', path: drawn.path }); }
+            const rows = view._msgs.findLast((m) => m.type === 'select')?.payload.props ?? [];
+            const png = Buffer.from(preview?.png ?? '', 'base64');
+            const pixels = png.length > 28 ? [png.readUInt32BE(16), png.readUInt32BE(20)] : [0, 0];
+            const result = {
+                box: preview ? `${preview.width}×${preview.height}` : 'no preview',
+                // the captured PNG really carries pixels for that box (device pixel ratio aside)
+                pngOk: pixels[0] >= 75 && pixels[1] >= 23,
+                pixels: pixels.join('×'),
+                geometry: stored?.props.get('geometry')?.value ?? 'missing',
+                ownFont: stored?.props.has('font') ?? false,
+                // the box Qt itself kept for the created widget, and the font it paints with
+                drawn: drawn ? `${drawn.w}×${drawn.h}` : 'not rendered',
+                inherited: rows.find((row) => row.name === 'font.pointsize')?.value ?? 'none',
+            };
+            view.dispose();
+            return result;
+        };
+        const plain = await dropAtFont('default-font', 0);
+        const huge = await dropAtFont('thirty-two-pt', 32);
+        check('a dragged button previews and drops at the official 75×23 box at the default font',
+            plain.box === '75×23' && plain.pngOk && plain.geometry === '20,30,75,23',
+            JSON.stringify(plain));
+        check('the same drag on a 32pt form keeps the 75×23 template instead of growing with the font',
+            huge.box === '75×23' && huge.pngOk && huge.geometry === '20,30,75,23' && huge.box === plain.box,
+            JSON.stringify(huge));
+        check('Qt keeps the dropped box while the 32pt font really is inherited from the form',
+            huge.drawn === '75×23' && Number(huge.inherited) === 32
+            && Number(huge.inherited) > Number(plain.inherited) && !huge.ownFont,
+            JSON.stringify({ huge, plain }));
+    }
 
     {
         // Use the actual Qt renderer for empty and populated layout containers.

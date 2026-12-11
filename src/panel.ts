@@ -1693,21 +1693,25 @@ export class PreviewManager implements vscode.Disposable {
         const cached = cache.get(cacheKey);
         if (cached) { return cached; }
 
-        const [width, height] = (isVerticalDefaults(defaults) ? VERTICAL_SIZES[cls] : undefined)
-            ?? DEFAULT_SIZES[cls] ?? paletteSize(cls, defaults);
+        // The widget-box template geometry is the only source of the drag footprint: the form font
+        // and the style sheet change how the widget looks, never how large it is dropped. The helper
+        // used to be asked for the live sizeHint/minimumSizeHint (paletteFootprint), which grew the
+        // ghost with the font and, through addWidget, the stored <geometry> as well.
+        const [width, height] = paletteSize(cls, defaults);
         // A top-level window cannot be narrower than the platform allows (about 148px on
         // Windows), which turned a 16px wide vertical scroll bar preview into a 148px one. The
         // widget therefore sits in a plain host and is captured on its own, exactly as created.
         const text = singleWidgetUi(cls, name, width, height, defaults, true, fontXml,
             paletteChildNames(index, cls, session.draftSpacers));
         const request = this.renderer.render(
-            text, path.dirname(session.docUri.fsPath), index,
-            { [name]: { paletteFootprint: HINT_SIZED_WIDGETS.has(cls) } }, look,
+            text, path.dirname(session.docUri.fsPath), index, undefined, look,
             { tree: false, dragWidgets: [name], spriteOnly: true },
         ).then((result) => {
             const png = result.ok && result.dragImages?.[name];
-            const size = result.dragImageSizes?.[name];
-            return png && size ? { png, width: size.w, height: size.h } : undefined;
+            // Report the widget-box box, not the captured pixels: a style with an explicit
+            // minimum/maximum may paint a different size, and the ghost has to match the
+            // <geometry> that addWidget stores anyway (otherwise the drop point drifts).
+            return png ? { png, width, height } : undefined;
         }, () => undefined).then((preview) => {
             if (!preview) { cache.delete(cacheKey); }
             return preview;
@@ -2541,8 +2545,11 @@ export class PreviewManager implements vscode.Disposable {
         // The widget box entry carries a variant: a vertical scroll bar, slider or line has to
         // be created with the box turned around, not with the horizontal class default.
         const layout = target.node.children.find((node) => node.tag === 'layout');
-        const preview = await this.palettePreview(session, cls, at?.defaults);
-        const size: [number, number] = preview ? [preview.width, preview.height] : paletteSize(cls, at?.defaults);
+        // The widget-box template box is the only source of the new <geometry>, exactly as in Qt
+        // Designer: the form font and the style sheet change the look of the widget, not its size.
+        // The render preview is not needed here (and must not decide the size), so adding a widget
+        // no longer waits for it.
+        const size: [number, number] = paletteSize(cls, at?.defaults);
         const gridSize = session.gridSize ?? session.lastPayload?.gridSize
             ?? configuredGridSize(vscode.workspace.getConfiguration('qtDesigner', session.docUri));
         const rect = (at?.x !== undefined && at?.y !== undefined)
@@ -3397,12 +3404,6 @@ const DEFAULT_SIZES: Record<string, [number, number]> = {
 const VERTICAL_SIZES: Record<string, [number, number]> = {
     QScrollBar: [16, 160], QSlider: [16, 160], Line: [3, 61],
 };
-
-const HINT_SIZED_WIDGETS = new Set([
-    'QPushButton', 'QToolButton', 'QRadioButton', 'QCheckBox', 'QCommandLinkButton', 'QDialogButtonBox',
-    'QListView', 'QTreeView', 'QTableView', 'QColumnView', 'QUndoView', 'QListWidget', 'QTreeWidget', 'QTableWidget',
-    'QToolBox', 'QLabel', 'QTextBrowser', 'QGraphicsView', 'QCalendarWidget', 'QLCDNumber',
-]);
 
 /**
  * Qt's minimumSizeHint of the entry, measured with the widget-box defaults. Designer never drops a
