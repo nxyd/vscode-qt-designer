@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.41
+
+- Add typed widget property editors and a Qt-style QSS color picker.
+- Group the context menu and add clipboard actions.
+- Condense the alignment toolbar and let the inspector be pinned or auto-hidden.
+- Restore the stable default sizes for widget boxes.
+- Make workspace QSS resource discovery opt-in.
+
 ## 0.2.40
 
 - Introduce the original Qt Designer for VS Code extension icon.
