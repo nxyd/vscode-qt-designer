@@ -63,6 +63,7 @@ export interface QtInfo {
     version: string;
     major: number;
     bins: string;
+    rcc?: string;
     headers: string;
     libs: string;
     specDir: string;
@@ -183,11 +184,19 @@ export async function detectQt(qmakeOverride?: string): Promise<QtInfo> {
             continue;
         }
         const spec = fields.get('QMAKE_XSPEC') || fields.get('QMAKE_SPEC') || '';
+        const rccName = process.platform === 'win32' ? 'rcc.exe' : 'rcc';
+        // Distribution builds of Qt 6 may install rcc under libexec instead of bin.
+        const rcc = ['QT_HOST_BINS', 'QT_HOST_LIBEXECS', 'QT_INSTALL_BINS', 'QT_INSTALL_LIBEXECS']
+            .map((key) => fields.get(key))
+            .filter((dir): dir is string => !!dir)
+            .map((dir) => path.join(dir, rccName))
+            .find(exists);
         const info: QtInfo = {
             qmake,
             version,
             major,
             bins: fields.get('QT_INSTALL_BINS') ?? '',
+            rcc,
             headers: fields.get('QT_INSTALL_HEADERS') ?? '',
             libs: fields.get('QT_INSTALL_LIBS') ?? '',
             specDir: spec,
@@ -413,8 +422,7 @@ export class Toolchain {
     private async compileRcc(qrcPath: string, qt: QtInfo, out: string): Promise<string | undefined> {
         await fs.promises.mkdir(path.dirname(out), { recursive: true });
         const staging = out + '.' + crypto.randomUUID() + '.pending';
-        const rcc = path.join(qt.bins, process.platform === 'win32' ? 'rcc.exe' : 'rcc');
-        const tool = exists(rcc) ? rcc : (which('rcc') ?? 'rcc');
+        const tool = qt.rcc ?? which(`rcc-qt${qt.major}`) ?? which('rcc') ?? 'rcc';
         try {
             const res = await exec(tool, ['-binary', qrcPath, '-o', staging]);
             if (res.code !== 0 || !exists(staging)) {

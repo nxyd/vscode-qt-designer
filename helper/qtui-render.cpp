@@ -614,6 +614,11 @@ static QVector<PropertyInfo> describeProperties(const QMetaObject *meta)
         if (property.isEnumType()) {
             const QMetaEnum enumeration = property.enumerator();
             info.scope = QString::fromLatin1(enumeration.scope());
+            // Qt 6 can report QFlags<Qt::AlignmentFlag> instead of the Qt::Alignment alias.
+            if (property.isFlagType() && info.scope == QLatin1String("Qt")
+                && QByteArray(enumeration.name()) == QMetaEnum::fromType<Qt::Alignment>().name()) {
+                info.description[QStringLiteral("t")] = QStringLiteral("Qt::Alignment");
+            }
             QJsonArray keys;
             QSet<int> seen;
             for (int k = 0; k < enumeration.keyCount(); ++k) {
