@@ -79,6 +79,7 @@ class El {
     }
     get lastChild() { return this.children.length ? this.children[this.children.length - 1] : null; }
     get firstChild() { return this.children.length ? this.children[0] : null; }
+    contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
     addEventListener(t, fn) { (this._listeners[t] = this._listeners[t] || []).push(fn); }
     dispatch(type, ev) {
         for (const fn of this._listeners[type] || []) {
@@ -168,7 +169,16 @@ function buildDom() {
     ids.propSearch = new El('input');
     ids.propSearch.value = '';
     ids.grid = new El('div');
+    ids.designerMain = new El('main');
+    ids.side = new El('aside');
+    ids.sidePin = new El('button');
+    ids.sideContent = new El('div');
+    ids.designerMain.appendChild(ids.viewport);
+    ids.designerMain.appendChild(ids.side);
     ids.sideTabs = new El('div');
+    ids.side.appendChild(ids.sideTabs);
+    ids.side.appendChild(ids.sidePin);
+    ids.side.appendChild(ids.sideContent);
     for (const name of ['tree', 'props']) {
         const b = new El('button');
         b.dataset.pane = name;
@@ -177,6 +187,8 @@ function buildDom() {
     }
     ids.paneTree = new El('div');
     ids.paneProps = new El('div');
+    ids.sideContent.appendChild(ids.paneTree);
+    ids.sideContent.appendChild(ids.paneProps);
     ids.paneProps.hidden = true;
     ids.hover = new El('div');
     ids.ghost = new El('div');
@@ -193,6 +205,7 @@ ids.viewport.clientHeight = 800;
 const body = new El('body');
 const posted = [];
 const winListeners = {};
+let webviewState = { otherState: true };
 
 const sandbox = {
     console,
@@ -210,7 +223,11 @@ const sandbox = {
         removeEventListener() { },
     },
     getComputedStyle: () => ({ fontFamily: 'sans-serif', color: '#cccccc' }),
-    acquireVsCodeApi: () => ({ postMessage: (m) => posted.push(m) }),
+    acquireVsCodeApi: () => ({
+        postMessage: (m) => posted.push(m),
+        getState: () => webviewState,
+        setState: (value) => { webviewState = value; },
+    }),
     setTimeout,
     clearTimeout,
     Math, Set, Map, JSON, String, Number, Object, Array, Boolean,
@@ -263,6 +280,10 @@ const payload = {
 
 console.log('Render');
 ok('client.js sends ready right after loading', posted.some((m) => m.type === 'ready'));
+ok('a fresh preview starts with both inspector pages collapsed and the edge tabs available',
+    ids.designerMain.classList.contains('inspector-auto-hide') && ids.sideContent.hidden
+    && ids.sidePin.hidden && ids.paneTree.hidden && ids.paneProps.hidden
+    && ids.sideTabs.children.length === 2);
 
 posted.length = 0;
 sendToClient({ type: 'render', payload });
@@ -1285,9 +1306,11 @@ console.log('\nRight column: widget tree / properties switch independently');
     sendToClient({ type: 'render', payload: payload });
     sendToClient({ type: 'select', payload: { path: [0], info: { name: 'btn', cls: 'QPushButton', geometry: { x: 10, y: 10, w: 80, h: 30 } }, props: [] } });
 
-    eq('the widget tree is shown and the properties are hidden by default',
+    dispatchWindow('pointerdown', { target: ids.viewport });
+    clickTab('tree');
+    eq('the widget tree is shown when its edge tab is clicked',
         [ids.paneTree.hidden, ids.paneProps.hidden], [false, true]);
-    ok('the default tab is the widget tree', tabOf('tree').classList.contains('active'));
+    ok('the widget tree tab is highlighted', tabOf('tree').classList.contains('active'));
 
     clickTab('props');
     eq('the tree is hidden after switching to the properties',
@@ -1304,6 +1327,38 @@ console.log('\nRight column: widget tree / properties switch independently');
         String(ids.props.children.length));
     ok('the widget tree still has content after switching', ids.tree.children.length > 0,
         String(ids.tree.children.length));
+
+    ids.sidePin.dispatch('click');
+    ok('pinning the initial overlay leaves its active page visible',
+        !ids.designerMain.classList.contains('inspector-auto-hide') && !ids.paneProps.hidden
+        && webviewState.inspector.pinned === true);
+    ids.sidePin.dispatch('click');
+    ok('unpinning immediately collapses the inspector and leaves the edge tabs',
+        ids.designerMain.classList.contains('inspector-auto-hide') && ids.sideContent.hidden
+        && ids.sidePin.hidden && ids.sideTabs.children.length === 2);
+    eq('the pinned preference is saved alongside existing webview state',
+        webviewState, { otherState: true, inspector: { pane: 'props', pinned: false } });
+    clickTab('props');
+    ok('the Properties tab opens the temporary inspector',
+        !ids.sideContent.hidden && !ids.paneProps.hidden && ids.paneTree.hidden
+        && tabOf('props').getAttribute('aria-expanded') === 'true');
+    dispatchWindow('pointerdown', { target: ids.paneProps });
+    ok('interacting inside the inspector keeps it open', !ids.sideContent.hidden);
+    dispatchWindow('pointerdown', { target: ids.viewport });
+    ok('a canvas click collapses the temporary inspector', ids.sideContent.hidden);
+    clickTab('tree');
+    clickTab('tree');
+    ok('clicking the open edge tab again collapses the inspector', ids.sideContent.hidden);
+    clickTab('props');
+    ids.side.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    ok('Escape collapses the temporary inspector', ids.sideContent.hidden);
+    clickTab('props');
+    ids.sidePin.dispatch('click');
+    dispatchWindow('pointerdown', { target: ids.viewport });
+    ok('pinning keeps the active page open when clicking the canvas',
+        !ids.designerMain.classList.contains('inspector-auto-hide') && !ids.sideContent.hidden
+        && !ids.paneProps.hidden && ids.sidePin.getAttribute('aria-pressed') === 'true');
+    clickTab('tree');
 }
 
 console.log('\nContext menu / Delete / double-click text edit');
@@ -2437,6 +2492,36 @@ console.log('\nDrag snapping and guide extents');
     move(194, 133);
     eq('a form centre guide also works with an odd-width widget', verticalAlignment()?.style.left, '200px');
     eq('centre snapping keeps integral coordinates and the widget width', release(194, 133)?.rect, '179,123,41,20');
+
+    const largeForm = {
+        ...payload, width: 1280, height: 800,
+        widgets: [{ ...root, w: 1280, h: 800 }, widget([0], 'moveButton', 100, 100, 80, 30, { cls: 'QPushButton' })],
+    };
+    dom.viewport.clientWidth = 1248;
+    dom.viewport.clientHeight = 736;
+    message({ type: 'render', payload: largeForm });
+    const initialFit = zoom();
+    select([0]);
+    press('0', 120, 115);
+    move(150, 125);
+    dom.viewport.clientHeight -= 28;
+    eq('the large form keeps its zoom while a button is moving', zoom(), initialFit);
+    sent.length = 0;
+    dispatch('mouseup', pointer(150, 125, 0));
+    const largeCommit = sent.find((m) => m.type === 'dragCommit');
+    eq('the 1280×800 form still commits the logical button coordinates', largeCommit?.rect, '130,110,80,30');
+    message({ type: 'render', payload: { ...largeForm, dirty: true, elapsedMs: 12,
+        dragSeq: largeCommit?.request, widgets: [largeForm.widgets[0], { ...largeForm.widgets[1], x: 130, y: 110 }] } });
+    eq('the committed frame of the same 1280×800 form keeps its previous zoom', zoom(), initialFit);
+    dispatch('resize', {});
+    ok('an actual editor resize still recalculates the fit', zoom() < initialFit);
+    const resizedFit = zoom();
+    message({ type: 'render', payload: { ...largeForm, height: 760, widgets: [
+        { ...largeForm.widgets[0], h: 760 }, largeForm.widgets[1],
+    ] } });
+    ok('a change to the form dimensions still recalculates the fit', zoom() > resizedFit);
+    dom.viewport.clientWidth = 1000;
+    dom.viewport.clientHeight = 800;
 
     const group = widget([1], 'group', 200, 90, 170, 110, { acceptsDrop: true });
     const reference = widget([1, 0], 'reference', 250, 120, 30, 20);

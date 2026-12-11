@@ -5,6 +5,7 @@
     'use strict';
 
     const vscode = acquireVsCodeApi();
+    const savedInspector = vscode.getState?.()?.inspector;
 
     const el = {
         bar: document.getElementById('bar'),
@@ -30,7 +31,11 @@
         paletteSearch: document.getElementById('paletteSearch'),
         treeSearch: document.getElementById('treeSearch'),
         propSearch: document.getElementById('propSearch'),
+        main: document.getElementById('designerMain'),
+        side: document.getElementById('side'),
         sideTabs: document.getElementById('sideTabs'),
+        sidePin: document.getElementById('sidePin'),
+        sideContent: document.getElementById('sideContent'),
         paneTree: document.getElementById('paneTree'),
         paneProps: document.getElementById('paneProps'),
         props: document.getElementById('props'),
@@ -116,7 +121,9 @@
         lastProps: null,
         lastMany: null,
         /** Which page the right sidebar shows: "tree" | "props" */
-        sidePane: 'tree',
+        sidePane: savedInspector?.pane === 'props' ? 'props' : 'tree',
+        sidePinned: savedInspector?.pinned === true,
+        sidePeek: false,
         /** Where the context menu opened and for which widget */
         menuAt: null,
         /** Rect of the clicked tab, used to place the inline editor */
@@ -334,6 +341,7 @@
         state.pendingNudges = state.pendingNudges.filter((p) => p.seq > seq);
 
         const settled = awaitingDrag;
+        const previous = state.payload;
         awaitingDrag = null;
         state.deferredPayload = null;
         state.payload = payload;
@@ -439,7 +447,14 @@
         // The degrade note of custom widgets goes to the output panel only.
         el.status.textContent = '';
 
-        if (state.autoFit) { fitZoom(); } else { setZoom(state.zoom); }
+        const formResized = !previous || previous.error
+            || previous.width !== payload.width || previous.height !== payload.height;
+        if (state.autoFit && formResized) {
+            fitZoom();
+        } else {
+            drawRulers();
+            positionTextEditor();
+        }
 
         paintSelection();
         updateAlignBar();
@@ -735,27 +750,77 @@
         renderTree();
     }
 
-    /**
-     * Sidebar page switch: the tree and the properties each get the full height
-     */
-    function setSidePane(name) {
-        state.sidePane = name === 'props' ? 'props' : 'tree';
-        if (el.paneTree) { el.paneTree.hidden = state.sidePane !== 'tree'; }
-        if (el.paneProps) { el.paneProps.hidden = state.sidePane !== 'props'; }
+    function paintInspector() {
+        const visible = state.sidePinned || state.sidePeek;
+        el.main?.classList.toggle('inspector-auto-hide', !state.sidePinned);
+        if (el.sideContent) { el.sideContent.hidden = !visible; }
+        if (el.sidePin) {
+            el.sidePin.hidden = !visible;
+            el.sidePin.setAttribute('aria-pressed', String(state.sidePinned));
+            el.sidePin.title = l10n(state.sidePinned ? 'Auto-hide inspector' : 'Pin inspector');
+        }
+        if (el.paneTree) { el.paneTree.hidden = !visible || state.sidePane !== 'tree'; }
+        if (el.paneProps) { el.paneProps.hidden = !visible || state.sidePane !== 'props'; }
         if (el.sideTabs) {
             for (const b of el.sideTabs.children) {
-                if (!b.dataset || b.dataset.pane === undefined) { continue; }
-                b.classList.toggle('active', b.dataset.pane === state.sidePane);
+                if (!b.dataset?.pane) { continue; }
+                const expanded = visible && b.dataset.pane === state.sidePane;
+                b.classList.toggle('active', expanded);
+                b.setAttribute('aria-expanded', String(expanded));
             }
         }
     }
 
+    function saveInspector() {
+        vscode.setState?.({ ...vscode.getState?.(), inspector: { pane: state.sidePane, pinned: state.sidePinned } });
+    }
+
+    function setSidePane(name) {
+        state.sidePane = name === 'props' ? 'props' : 'tree';
+        state.sidePeek = !state.sidePinned;
+        paintInspector();
+        saveInspector();
+    }
+
+    function focusInspectorTab() {
+        Array.from(el.sideTabs.children).find(b => b.dataset.pane === state.sidePane)?.focus();
+    }
+
+    function collapseInspector(restoreFocus) {
+        if (!state.sidePeek) { return; }
+        state.sidePeek = false;
+        paintInspector();
+        if (restoreFocus) { focusInspectorTab(); }
+    }
+
     if (el.sideTabs) {
         el.sideTabs.addEventListener('click', (e) => {
-            const b = e.target.closest ? e.target.closest('button[data-pane]') : null;
-            if (b && b.dataset) { setSidePane(b.dataset.pane); }
+            const pane = e.target.closest?.('button[data-pane]')?.dataset.pane;
+            if (!pane) { return; }
+            if (state.sidePeek && state.sidePane === pane) { collapseInspector(false); }
+            else { setSidePane(pane); }
         });
     }
+    el.sidePin?.addEventListener('click', () => {
+        state.sidePinned = !state.sidePinned;
+        state.sidePeek = false;
+        paintInspector();
+        if (!state.sidePinned) { focusInspectorTab(); }
+        saveInspector();
+        if (state.autoFit) { fitZoom(); }
+    });
+    el.side?.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape' || !state.sidePeek) { return; }
+        e.preventDefault();
+        e.stopPropagation();
+        collapseInspector(true);
+    });
+    window.addEventListener('pointerdown', (e) => {
+        if (state.sidePeek && !el.side?.contains(e.target) && !e.target?.closest?.('[role="dialog"], .ctx-menu')) {
+            collapseInspector(false);
+        }
+    }, true);
+    paintInspector();
 
     function buildPageControls(widgets) {
         const containers = widgets.filter((w) => w.pages && !w.internal && w.visible !== false);

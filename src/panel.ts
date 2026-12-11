@@ -3240,27 +3240,32 @@ export class PreviewManager implements vscode.Disposable {
       </div>
     </div>
   </div>
-  <main>
+  <main id="designerMain" class="inspector-auto-hide">
     <aside id="palette" aria-label="${vscode.l10n.t('Widget box')}">
       <div class="side-search"><input id="paletteSearch" type="search" aria-label="${vscode.l10n.t('Filter the widget box')}" placeholder="${vscode.l10n.t('Filter widgets')}"></div>
 ${paletteHtml()}
       <div id="paletteEmpty" class="tree-hint" hidden>${vscode.l10n.t('No widget matches')}</div>
     </aside>
     <section id="viewport"><div id="canvasWrap"><canvas id="rulerH"></canvas><canvas id="rulerV"></canvas><div id="stage"><img id="shot" alt=""><img id="nativeHover" alt="" hidden><div id="nudgeLayer" aria-hidden="true"></div><div id="dragLayer" aria-hidden="true"></div><div id="grid"></div><div id="hover" hidden></div><div id="ghost" hidden></div><div id="hotspots"></div><div id="layoutDecorations" aria-hidden="true"></div><div id="guides"></div><div id="markers"></div><div id="pageCtl"></div><div id="band" hidden></div></div></div></section>
-    <aside id="side">
-      <div id="sideTabs" class="side-tabs" aria-label="${vscode.l10n.t('Inspector')}">
-        <button class="side-tab active" data-pane="tree" title="${vscode.l10n.t('Widget tree')}">${vscode.l10n.t('Widget tree')}</button>
-        <button class="side-tab" data-pane="props" title="${vscode.l10n.t('Properties')}">${vscode.l10n.t('Properties')}</button>
+    <aside id="side" aria-label="${vscode.l10n.t('Inspector')}">
+      <div id="sideTabs" class="side-tabs" role="group" aria-label="${vscode.l10n.t('Inspector')}">
+        <button type="button" class="side-tab" data-pane="tree" aria-controls="paneTree" aria-expanded="false" title="${vscode.l10n.t('Widget tree')}">${vscode.l10n.t('Widget tree')}</button>
+        <button type="button" class="side-tab" data-pane="props" aria-controls="paneProps" aria-expanded="false" title="${vscode.l10n.t('Properties')}">${vscode.l10n.t('Properties')}</button>
       </div>
-      <div id="paneTree" class="side-pane">
-        <div class="side-head">${vscode.l10n.t('Widget tree')}<span class="grow"></span><button id="treeExpand" class="mini" title="${vscode.l10n.t('Expand all')}">${vscode.l10n.t('Expand')}</button><button id="treeCollapse" class="mini" title="${vscode.l10n.t('Collapse all')}">${vscode.l10n.t('Collapse')}</button></div>
-        <div class="side-search"><input id="treeSearch" type="text" placeholder="${vscode.l10n.t('Search widgets (object name / class)')}"></div>
-        <div id="tree" class="tree"></div>
-      </div>
-      <div id="paneProps" class="side-pane" hidden>
-        <div class="side-head">${vscode.l10n.t('Properties')} <span id="propFor" class="muted"></span></div>
-        <div class="side-search"><input id="propSearch" type="text" aria-label="${vscode.l10n.t('Search properties or class names')}" placeholder="${vscode.l10n.t('Search properties or class names')}"></div>
-        <div id="props" class="props"></div>
+      <button type="button" id="sidePin" aria-controls="sideContent" aria-pressed="false" aria-label="${vscode.l10n.t('Pin inspector')}" title="${vscode.l10n.t('Pin inspector')}" hidden>
+        <span class="side-pin-icon" aria-hidden="true"></span>
+      </button>
+      <div id="sideContent" class="side-content" hidden>
+        <div id="paneTree" class="side-pane" hidden>
+          <div class="side-head">${vscode.l10n.t('Widget tree')}<span class="grow"></span><button id="treeExpand" class="mini" title="${vscode.l10n.t('Expand all')}">${vscode.l10n.t('Expand')}</button><button id="treeCollapse" class="mini" title="${vscode.l10n.t('Collapse all')}">${vscode.l10n.t('Collapse')}</button></div>
+          <div class="side-search"><input id="treeSearch" type="text" placeholder="${vscode.l10n.t('Search widgets (object name / class)')}"></div>
+          <div id="tree" class="tree"></div>
+        </div>
+        <div id="paneProps" class="side-pane" hidden>
+          <div class="side-head">${vscode.l10n.t('Properties')} <span id="propFor" class="muted"></span></div>
+          <div class="side-search"><input id="propSearch" type="text" aria-label="${vscode.l10n.t('Search properties or class names')}" placeholder="${vscode.l10n.t('Search properties or class names')}"></div>
+          <div id="props" class="props"></div>
+        </div>
       </div>
     </aside>
   </main>

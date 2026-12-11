@@ -190,6 +190,9 @@ body {
 /* ------------------------------------------------------------------ 主体 */
 
 main {
+    --inspector-width: 340px;
+    --inspector-rail: 34px;
+    position: relative;
     flex: 1 1 auto;
     display: flex;
     min-height: 0;
@@ -679,7 +682,8 @@ body.banding .hotspot { cursor: crosshair; }
 /* ---------------------------------------------------------------- 侧边栏 */
 
 #side {
-    flex: 0 1 340px;
+    position: relative;
+    flex: 0 1 var(--inspector-width);
     min-width: 180px;
     display: flex;
     flex-direction: column;
@@ -692,13 +696,18 @@ body.banding .hotspot { cursor: crosshair; }
     flex: 0 0 auto;
     display: flex;
     align-items: stretch;
+    padding-inline-end: 32px;
     background: var(--vscode-sideBarSectionHeader-background, #2d2d30);
     border-bottom: 1px solid var(--vscode-panel-border, #333);
 }
 
 .side-tab {
-    flex: 0 0 auto;
-    padding: 5px 14px;
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 5px 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 11px;
     font-weight: 600;
     letter-spacing: .04em;
@@ -717,6 +726,97 @@ body.banding .hotspot { cursor: crosshair; }
 .side-tab.active {
     color: var(--vscode-foreground, #ccc);
     border-bottom-color: var(--vscode-focusBorder, #007fd4);
+}
+
+.side-content {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+}
+
+.side-content[hidden],
+#sidePin[hidden] {
+    display: none;
+}
+
+#sidePin {
+    position: absolute;
+    inset-block-start: 2px;
+    inset-inline-end: 3px;
+    display: grid;
+    place-items: center;
+    width: 25px;
+    height: 22px;
+    padding: 0;
+    color: var(--vscode-icon-foreground, var(--vscode-foreground, #ccc));
+    background: transparent;
+    border: 0;
+    border-radius: 3px;
+    cursor: pointer;
+}
+
+#sidePin:hover {
+    background: var(--vscode-toolbar-hoverBackground, #ffffff14);
+}
+
+.side-pin-icon {
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    clip-path: polygon(25% 10%, 75% 10%, 75% 22%, 63% 22%, 63% 52%, 83% 63%, 83% 73%, 55% 73%, 50% 97%, 45% 73%, 17% 73%, 17% 63%, 37% 52%, 37% 22%, 25% 22%);
+}
+
+#sidePin[aria-pressed="false"] .side-pin-icon { transform: rotate(35deg); }
+
+main.inspector-auto-hide { display: flex; }
+
+.inspector-auto-hide #side {
+    position: static;
+    flex: 0 0 var(--inspector-rail);
+    min-width: 0;
+    border-top: 0;
+    border-left: 1px solid var(--vscode-panel-border, #333);
+}
+
+.inspector-auto-hide .side-tabs {
+    flex: 1 1 auto;
+    flex-direction: column;
+    padding: 2px 0;
+    overflow: auto;
+    border-bottom: 0;
+}
+
+.inspector-auto-hide .side-tab {
+    flex: 0 0 auto;
+    min-height: 62px;
+    padding: 9px 7px;
+    writing-mode: vertical-rl;
+    border-bottom: 0;
+    border-left: 2px solid transparent;
+}
+
+.inspector-auto-hide .side-tab.active {
+    border-left-color: var(--vscode-focusBorder, #007fd4);
+    background: var(--vscode-sideBar-background, #252526);
+}
+
+.inspector-auto-hide .side-content {
+    position: absolute;
+    z-index: 180;
+    inset-block: 0;
+    inset-inline-end: var(--inspector-rail);
+    width: min(var(--inspector-width), calc(100% - var(--inspector-rail) - 24px));
+    background: var(--vscode-sideBar-background, #252526);
+    border-left: 1px solid var(--vscode-panel-border, #333);
+    box-shadow: -6px 0 18px var(--vscode-widget-shadow, #0005);
+}
+
+.inspector-auto-hide .side-head { padding-inline-end: 32px; }
+
+.inspector-auto-hide #sidePin {
+    z-index: 181;
+    inset-inline-end: calc(var(--inspector-rail) + 3px);
 }
 
 /* 控件树 / 属性 各自独占整栏，用上面的页签切换 */

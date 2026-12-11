@@ -219,6 +219,8 @@
   "Filter widgets": "筛选控件",
   "No widget matches": "没有匹配的控件",
   "Inspector": "检查器",
+  "Pin inspector": "固定检查器",
+  "Auto-hide inspector": "自动隐藏检查器",
   "Widget tree": "控件树",
   "Properties": "属性",
   "Expand all": "全部展开",
