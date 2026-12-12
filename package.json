@@ -79,13 +79,11 @@
       {
         "command": "qtui.previewToSide",
         "title": "%command.openDesigner%",
-        "category": "%category%",
         "icon": "$(open-preview)"
       },
       {
         "command": "qtui.openText",
         "title": "%command.openText%",
-        "category": "%category%",
         "icon": "$(code)"
       },
       {

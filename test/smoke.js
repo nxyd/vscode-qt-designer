@@ -419,6 +419,13 @@ async function main() {
             pkg.contributes.commands.every((c) => tr(c.category) === 'Qt Designer'
                 || /^Qt Designer: /.test(tr(c.title))),
             JSON.stringify(pkg.contributes.commands.map((c) => tr(c.category) + '|' + tr(c.title))));
+        const contextCommands = [...pkg.contributes.menus['editor/context'], ...pkg.contributes.menus['explorer/context']]
+            .map(({ command }) => pkg.contributes.commands.find((c) => c.command === command));
+        check('both languages use exactly one Qt Designer prefix on context commands', contextCommands.every((c) => {
+            const key = c?.title.slice(1, -1);
+            const onePrefix = (label) => /^Qt Designer: (?!Qt Designer: )/.test(label);
+            return c && !c.category && onePrefix(nls[key]) && onePrefix(nlsZh[key]);
+        }));
         // the arrow-key nudge entry point is only reachable through keybindings
         check('the internal nudge command is hidden from the palette',
             (pkg.contributes.menus.commandPalette || [])
