@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.44
 
 - Group the context-menu commands into one flat list with self-describing titles (`New Qt Form…`, `Edit Qt Resources…`); every other command gets its `Qt Designer:` prefix from the command category instead of the title.
 - Rename `qtui.previewToSide` to `qtui.openDesigner` and `qtui.rebuildHelper` to `qtui.rebuildRenderer`.
