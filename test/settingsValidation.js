@@ -361,12 +361,43 @@ try {
         assert.ok(en[message] !== undefined, 'missing English translation: ' + message);
         assert.ok(zh[message] !== undefined, 'missing Chinese translation: ' + message);
     }
+    // every literal message of the other modules is translated too (a missing key shows the raw
+    // English text in a Chinese UI; the morph/promote errors once fell through this way)
+    for (const file of ['panel.ts', 'uiXml.ts', 'designerActions.ts', 'toolchain.ts']) {
+        const text = fs.readFileSync(path.join(root, 'src', file), 'utf8');
+        for (const match of text.matchAll(/(?:l10n\.t|localize)\(\s*'((?:[^'\\]|\\.)*)'/g)) {
+            const message = match[1].replace(/\\(['"\\])/g, '$1');
+            assert.ok(en[message] !== undefined, `missing English translation in ${file}: ${message}`);
+            assert.ok(zh[message] !== undefined, `missing Chinese translation in ${file}: ${message}`);
+        }
+    }
     // the heading of the warning strip of the preview, translated with the same batch
     for (const heading of ['Qt Designer setting problems', 'Qt Designer setting problems ({0})']) {
         assert.ok(en[heading] && zh[heading], 'missing translation: ' + heading);
     }
     assert.equal(Object.keys(zh).filter((key) => en[key] === undefined).length, 0,
         'every Chinese key exists in the default bundle');
+
+    // ---------------------------------------------------------------- the widget class menu
+    // The menu needs a whole panel session (a webview, a document, a renderer), so the two
+    // regressions the review found are pinned on the source of panel.ts: a container that holds a
+    // layout keeps its class menu, and the class pattern accepts the namespace qualified names
+    // uiXml.isWidgetClassName accepts - otherwise the menu builds promote:acme::Button and the
+    // action then silently refuses it.
+    const panelSource = fs.readFileSync(path.join(root, 'src', 'panel.ts'), 'utf8');
+    const guard = /private promotionTargets\([\s\S]*?\n    \}/.exec(panelSource);
+    assert.ok(guard, 'the promotion guard of the context menu is found');
+    assert.ok(!/flat\.layoutClass/.test(guard[0]),
+        'a QGroupBox with a layout keeps Change into / Promote to: only a <layout> node is refused');
+    const classPattern = /const PROMOTION_CLASS = \/(.+)\/;/.exec(panelSource);
+    assert.ok(classPattern, 'PROMOTION_CLASS is found');
+    const promotionClass = new RegExp(classPattern[1]);
+    for (const name of ['MyButton', 'acme::Button', 'acme::ui::Button']) {
+        assert.ok(promotionClass.test(name), 'a promote: entry is executable for ' + name);
+    }
+    for (const bad of ['', '1Button', 'acme::', '::Button', 'acme::1Button', 'my button']) {
+        assert.ok(!promotionClass.test(bad), 'not a class name: ' + JSON.stringify(bad));
+    }
 } finally {
     fs.rmSync(dir, { recursive: true, force: true });
 }

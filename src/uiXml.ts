@@ -2290,3 +2290,697 @@ export function diffRange(oldText: string, newText: string): {
     if (tail > 0 && (splitsUnit(a, a.length - tail) || splitsUnit(b, b.length - tail))) { tail--; }
     return { start, end: a.length - tail, insert: b.slice(start, b.length - tail) };
 }
+
+// ------------------------------------------------------- morph, promote, demote
+
+/**
+ * Qt Designer's "Morph into" model (morphmenu.cpp) and its "Promote to" / "Demote"
+ * task menu (promotiontaskmenu.cpp).
+ *
+ * Morphing rewrites the `class` attribute of an existing `<widget>` and drops what the
+ * target class clearly cannot carry: properties of another widget family, the item list
+ * of a model view, page titles of a plain container. The object name, the geometry, the
+ * layouts, the page subtrees, generic and dynamic (`stdset="0"`) properties and every
+ * reference (connections, z-order, tab order, buddy) stay.
+ *
+ * Promoting registers a `<customwidget>` and only changes the class attribute - the
+ * promoted class derives from the class the widget already has, so all properties stay
+ * valid. Demoting restores the base class and keeps the registered definition so the
+ * promotion stays reusable. Nothing here compiles or runs user C++.
+ */
+
+type XmlRange = { start: number; end: number; replacement?: string };
+
+const CLASS_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*$/;
+
+/** A C++ class name: an identifier, optionally namespace qualified, never markup. */
+export function isWidgetClassName(value: unknown): value is string {
+    return typeof value === 'string' && value.length > 0 && value.length <= 128
+        && CLASS_NAME_PATTERN.test(value);
+}
+
+/** A header path (`mywidget.h`, `acme/widget.h`); no markup, no control characters. */
+function isHeaderName(value: unknown): value is string {
+    return typeof value === 'string' && value.length > 0 && value.length <= 512
+        && !/[\u0000-\u001f\u007f<>"'&]/.test(value);
+}
+
+/** The groups of Qt Designer's morph menu: only members of a group morph into each other. */
+const MORPH_GROUPS: readonly (readonly string[])[] = [
+    ['QWidget', 'QFrame', 'QGroupBox'],
+    ['QTabWidget', 'QStackedWidget', 'QToolBox'],
+    ['QListView', 'QListWidget', 'QTreeView', 'QTreeWidget', 'QTableView', 'QTableWidget', 'QColumnView'],
+    ['QCheckBox', 'QRadioButton', 'QPushButton', 'QToolButton', 'QCommandLinkButton'],
+    ['QDateTimeEdit', 'QDateEdit', 'QTimeEdit', 'QSpinBox', 'QDoubleSpinBox'],
+    ['QTextEdit', 'QPlainTextEdit', 'QTextBrowser'],
+];
+
+const SIMPLE_WIDGET_CLASSES: readonly string[] = ['QWidget', 'QFrame', 'QGroupBox'];
+const PAGE_CONTAINER_CLASSES: readonly string[] = ['QTabWidget', 'QStackedWidget', 'QToolBox'];
+/** `<attribute>` a page carries for its container (see UiWidget.attrs). */
+const PAGE_ATTRIBUTES: Readonly<Record<string, 'title' | 'label'>> = {
+    QTabWidget: 'title', QStackedWidget: 'title', QToolBox: 'label',
+};
+
+function pageAttribute(cls: string): 'title' | 'label' | undefined {
+    return Object.prototype.hasOwnProperty.call(PAGE_ATTRIBUTES, cls) ? PAGE_ATTRIBUTES[cls] : undefined;
+}
+
+/**
+ * The classes the "Morph into" menu offers for `cls`, never `cls` itself.
+ *
+ * `pageCount` is the number of pages of a page container and unlocks the cross-group
+ * entries: a plain container can always be morphed into a page container (its content is
+ * wrapped into one page), a page container only into a plain container while it has at
+ * most one page - a second page would have to be dropped. Without a page count those
+ * cross-group entries stay hidden.
+ */
+export function morphWidgetCandidates(cls: string, pageCount?: number): readonly string[] {
+    const name = typeof cls === 'string' ? cls.trim() : '';
+    const group = MORPH_GROUPS.find((entries) => entries.includes(name));
+    if (!group) { return []; }
+    const candidates = group.filter((entry) => entry !== name);
+    if (SIMPLE_WIDGET_CLASSES.includes(name)) {
+        candidates.push(...PAGE_CONTAINER_CLASSES);
+    } else if (pageAttribute(name) && (pageCount === 0 || pageCount === 1)) {
+        candidates.push(...SIMPLE_WIDGET_CLASSES);
+    }
+    return candidates;
+}
+
+interface WidgetProfile {
+    /** Base class in Qt's hierarchy; its properties stay valid after a morph. */
+    base?: string;
+    /** Properties the class declares itself (writable ones only). */
+    props?: readonly string[];
+}
+
+/**
+ * The distinguishing properties of the morphable classes. A property no profile mentions
+ * is generic and always kept, so a forgotten entry can never lose data.
+ */
+const WIDGET_PROFILES: ReadonlyMap<string, WidgetProfile> = new Map<string, WidgetProfile>([
+    ['QWidget', {}],
+    ['QFrame', { base: 'QWidget', props: ['frameShape', 'frameShadow', 'lineWidth', 'midLineWidth', 'frameWidth', 'frameRect'] }],
+    ['QGroupBox', { base: 'QWidget', props: ['title', 'flat', 'checkable', 'checked'] }],
+    ['QTabWidget', {
+        base: 'QWidget', props: ['tabPosition', 'tabShape', 'currentIndex', 'iconSize', 'elideMode',
+            'usesScrollButtons', 'documentMode', 'tabBarAutoHide', 'movable', 'tabsClosable'],
+    }],
+    ['QStackedWidget', { base: 'QFrame', props: ['currentIndex'] }],
+    ['QToolBox', { base: 'QFrame', props: ['currentIndex'] }],
+    ['QAbstractItemView', {
+        base: 'QFrame', props: ['editTriggers', 'tabKeyNavigation', 'showDropIndicator', 'alternatingRowColors',
+            'selectionMode', 'selectionBehavior', 'iconSize', 'textElideMode', 'verticalScrollMode',
+            'horizontalScrollMode', 'autoScroll', 'autoScrollMargin', 'dragEnabled', 'dragDropMode',
+            'dragDropOverwriteMode', 'defaultDropAction', 'dropIndicatorShown', 'autoExpandDelay'],
+    }],
+    ['QListView', {
+        base: 'QAbstractItemView', props: ['viewMode', 'uniformItemSizes', 'batchSize', 'isWrapping', 'resizeMode',
+            'layoutMode', 'spacing', 'gridSize', 'flow', 'wordWrap', 'selectionRectVisible', 'modelColumn', 'movement'],
+    }],
+    ['QListWidget', { base: 'QListView', props: ['currentRow', 'sortingEnabled'] }],
+    ['QTreeView', {
+        base: 'QAbstractItemView', props: ['animated', 'allColumnsShowFocus', 'wordWrap', 'headerHidden',
+            'expandsOnDoubleClick', 'itemsExpandable', 'sortingEnabled', 'rootIsDecorated', 'uniformRowHeights', 'indentation'],
+    }],
+    ['QTreeWidget', { base: 'QTreeView', props: ['columnCount'] }],
+    ['QTableView', { base: 'QAbstractItemView', props: ['sortingEnabled', 'showGrid', 'gridStyle', 'cornerButtonEnabled', 'wordWrap'] }],
+    ['QTableWidget', { base: 'QTableView', props: ['rowCount', 'columnCount', 'currentRow', 'currentColumn'] }],
+    ['QColumnView', { base: 'QAbstractItemView', props: ['resizeGripsVisible'] }],
+    ['QAbstractButton', {
+        base: 'QWidget', props: ['text', 'icon', 'iconSize', 'checkable', 'checked', 'autoExclusive',
+            'autoRepeat', 'autoRepeatDelay', 'autoRepeatInterval', 'down'],
+    }],
+    ['QPushButton', { base: 'QAbstractButton', props: ['flat', 'default', 'autoDefault'] }],
+    ['QCheckBox', { base: 'QAbstractButton', props: ['tristate'] }],
+    ['QRadioButton', { base: 'QAbstractButton' }],
+    ['QToolButton', { base: 'QAbstractButton', props: ['toolButtonStyle', 'autoRaise', 'arrowType', 'popupMode'] }],
+    ['QCommandLinkButton', { base: 'QPushButton', props: ['description'] }],
+    ['QAbstractSpinBox', {
+        base: 'QWidget', props: ['alignment', 'buttonSymbols', 'specialValueText', 'accelerated', 'correctionMode',
+            'keyboardTracking', 'readOnly', 'showGroupSeparator', 'wrapping'],
+    }],
+    ['QSpinBox', { base: 'QAbstractSpinBox', props: ['minimum', 'maximum', 'singleStep', 'displayIntegerBase', 'prefix', 'suffix', 'value'] }],
+    ['QDoubleSpinBox', { base: 'QAbstractSpinBox', props: ['minimum', 'maximum', 'singleStep', 'decimals', 'prefix', 'suffix', 'value'] }],
+    ['QDateTimeEdit', {
+        base: 'QAbstractSpinBox', props: ['date', 'time', 'dateTime', 'minimumDate', 'maximumDate', 'minimumTime',
+            'maximumTime', 'minimumDateTime', 'maximumDateTime', 'calendarPopup', 'currentSection',
+            'currentSectionIndex', 'displayFormat', 'timeSpec'],
+    }],
+    ['QDateEdit', { base: 'QDateTimeEdit' }],
+    ['QTimeEdit', { base: 'QDateTimeEdit' }],
+    ['QTextEdit', {
+        base: 'QWidget', props: ['html', 'plainText', 'acceptRichText', 'autoFormatting', 'cursorWidth',
+            'lineWrapColumnOrWidth', 'lineWrapMode', 'overwriteMode', 'readOnly', 'tabChangesFocus',
+            'tabStopDistance', 'textInteractionFlags', 'undoRedoEnabled', 'placeholderText', 'wordWrapMode'],
+    }],
+    ['QPlainTextEdit', {
+        base: 'QWidget', props: ['plainText', 'placeholderText', 'readOnly', 'undoRedoEnabled', 'lineWrapMode',
+            'wordWrapMode', 'tabChangesFocus', 'tabStopDistance', 'maximumBlockCount', 'backgroundVisible',
+            'centerOnScroll', 'overwriteMode', 'textInteractionFlags', 'documentTitle'],
+    }],
+    ['QTextBrowser', { base: 'QTextEdit', props: ['openExternalLinks', 'openLinks', 'searchPaths', 'source'] }],
+    ['QComboBox', {
+        base: 'QWidget', props: ['currentIndex', 'currentText', 'editable', 'insertPolicy', 'duplicatesEnabled',
+            'maxCount', 'minimumContentsLength', 'sizeAdjustPolicy', 'modelColumn'],
+    }],
+]);
+
+const classPropertyCache = new Map<string, Set<string> | undefined>();
+
+/** Every property a known class supports (its own plus the inherited ones). */
+function classProperties(cls: string): Set<string> | undefined {
+    if (classPropertyCache.has(cls)) { return classPropertyCache.get(cls); }
+    const chain: string[] = [];
+    let current: string | undefined = cls;
+    while (current && !chain.includes(current)) {
+        chain.push(current);
+        current = WIDGET_PROFILES.get(current)?.base;
+    }
+    const known = chain.some((name) => WIDGET_PROFILES.has(name));
+    let props: Set<string> | undefined;
+    if (known) {
+        props = new Set<string>();
+        for (const name of chain) {
+            for (const prop of WIDGET_PROFILES.get(name)?.props ?? []) { props.add(prop); }
+        }
+    }
+    classPropertyCache.set(cls, props);
+    return props;
+}
+
+/** property -> classes that support it; only these properties are ever dropped. */
+const PROPERTY_OWNERS = new Map<string, Set<string>>();
+for (const cls of WIDGET_PROFILES.keys()) {
+    for (const prop of classProperties(cls) ?? []) {
+        const owners = PROPERTY_OWNERS.get(prop) ?? new Set<string>();
+        owners.add(cls);
+        PROPERTY_OWNERS.set(prop, owners);
+    }
+}
+
+function propertySupported(cls: string, prop: string): boolean {
+    const owners = PROPERTY_OWNERS.get(prop);
+    if (!owners) { return true; }                 // generic property: never dropped
+    if (!classProperties(cls)) { return true; }   // unknown target: keep everything
+    return owners.has(cls);
+}
+
+/** `<number>`/`<double>` are not interchangeable between the spin boxes. */
+const NUMERIC_VALUE_KINDS: Readonly<Record<string, string>> = { QSpinBox: 'number', QDoubleSpinBox: 'double' };
+
+// ------------------------------------------------------------------ item lists
+
+type ItemShape = 'none' | 'flat' | 'tree' | 'table';
+
+const ITEM_SHAPES: Readonly<Record<string, ItemShape>> = {
+    QListWidget: 'flat', QComboBox: 'flat', QTreeWidget: 'tree', QTableWidget: 'table',
+};
+
+/** `undefined`: the class is unknown, its item list is left alone. */
+function itemShape(cls: string): ItemShape | undefined {
+    if (Object.prototype.hasOwnProperty.call(ITEM_SHAPES, cls)) { return ITEM_SHAPES[cls]; }
+    return classProperties(cls) ? 'none' : undefined;
+}
+
+interface ItemRow {
+    /** `<property name="text">` blocks, one per column */
+    texts: string[];
+    /** the other children of the item (icon, flags, ...) */
+    other: string[];
+    /** nesting level of a tree item */
+    depth: number;
+}
+
+function shiftBlock(block: string, from: string, to: string): string {
+    if (!from || from === to) { return block; }
+    return block.split('\n').map((line) => line.startsWith(from) ? to + line.slice(from.length) : line).join('\n');
+}
+
+function lineStartOf(source: string, node: XmlNode): number {
+    return source.lastIndexOf('\n', node.start - 1) + 1;
+}
+
+function readItemRows(source: string, widget: UiWidget, shape: ItemShape, indent: string): ItemRow[] {
+    const rows: ItemRow[] = [];
+    const read = (node: XmlNode, depth: number): ItemRow => {
+        const texts: string[] = [];
+        const other: string[] = [];
+        for (const child of node.children) {
+            if (child.tag === 'item') { continue; }
+            const xml = shiftBlock(source.slice(child.start, child.end), indentOf(source, child.start), indent);
+            if (child.tag === 'property' && child.attrs.name === 'text' && child.children[0]?.tag === 'string') {
+                texts.push(xml);
+            } else {
+                other.push(xml);
+            }
+        }
+        return { texts, other, depth };
+    };
+    if (shape === 'table') {
+        const cells = widget.node.children.filter((child) => child.tag === 'item')
+            .map((child) => ({ node: child, row: Number(child.attrs.row) || 0, column: Number(child.attrs.column) || 0 }))
+            .sort((a, b) => a.row - b.row || a.column - b.column);
+        for (const cell of cells) { rows.push(read(cell.node, 0)); }
+        return rows;
+    }
+    const visit = (node: XmlNode, depth: number): void => {
+        for (const child of node.children) {
+            if (child.tag !== 'item') { continue; }
+            rows.push(read(child, depth));
+            visit(child, depth + 1);
+        }
+    };
+    visit(widget.node, 0);
+    return rows;
+}
+
+function renderItemRows(rows: ItemRow[], shape: ItemShape, indent: string): string[] {
+    const inner = indent + ' ';
+    if (shape === 'table') {
+        return rows.flatMap((row, index) => {
+            const texts = row.texts.length ? row.texts : [''];
+            return texts.map((text, column) => {
+                const children = [text, ...(column === 0 ? row.other : [])].filter((xml) => xml !== '');
+                const open = indent + '<item row="' + index + '" column="' + column + '"';
+                return children.length
+                    ? open + '>\n' + children.map((xml) => inner + xml).join('\n') + '\n' + indent + '</item>'
+                    : open + '/>';
+            });
+        });
+    }
+    if (shape === 'flat') {
+        return rows.map((row) => {
+            const children = [row.texts[0] ?? '', ...row.other].filter((xml) => xml !== '');
+            return children.length
+                ? indent + '<item>\n' + children.map((xml) => inner + xml).join('\n') + '\n' + indent + '</item>'
+                : indent + '<item/>';
+        });
+    }
+    let index = 0;
+    const build = (depth: number): string[] => {
+        const blocks: string[] = [];
+        while (index < rows.length && rows[index].depth >= depth) {
+            const row = rows[index++];
+            const itemIndent = indent + ' '.repeat(row.depth);
+            const itemInner = itemIndent + ' ';
+            const nested = build(row.depth + 1);
+            const lines = [itemIndent + '<item>'];
+            for (const xml of [...row.texts, ...row.other]) { lines.push(itemInner + xml); }
+            lines.push(...nested);
+            lines.push(itemIndent + '</item>');
+            blocks.push(lines.join('\n'));
+        }
+        return blocks;
+    };
+    return build(0);
+}
+
+/**
+ * Replace the item list of a widget by the shape the target class expects. Items the
+ * target cannot represent (a model view has none) are removed, everything else is
+ * re-emitted so no text is lost.
+ */
+function morphItemRanges(
+    source: string, widget: UiWidget, from: ItemShape, to: ItemShape, indent: string, ranges: XmlRange[],
+): void {
+    const items = widget.node.children.filter((child) => child.tag === 'item');
+    const rows = widget.node.children.filter((child) => child.tag === 'row');
+    const columns = widget.node.children.filter((child) => child.tag === 'column');
+    if (to === 'none') {
+        for (const node of [...items, ...rows, ...columns]) { ranges.push(lineRange(source, node)); }
+        return;
+    }
+    if (from === to) { return; }
+    const dropped = to === 'flat' ? [...rows, ...columns] : to === 'tree' ? [...rows] : [];
+    const removed = [...dropped, ...items].sort((a, b) => a.start - b.start);
+    if (!removed.length) { return; }
+    const blocks: string[] = [];
+    if (items.length) {
+        const data = readItemRows(source, widget, from, indent);
+        if (to === 'table' || to === 'tree') {
+            const needed = Math.max(1, ...data.map((row) => row.texts.length));
+            for (let i = columns.length; i < needed; i++) { blocks.push(indent + '<column/>'); }
+            if (to === 'table') {
+                for (let i = rows.length; i < data.length; i++) { blocks.push(indent + '<row/>'); }
+            }
+        }
+        blocks.push(...renderItemRows(data, to, indent));
+    }
+    for (let i = 0; i < removed.length - 1; i++) { ranges.push(lineRange(source, removed[i])); }
+    const last = removed[removed.length - 1];
+    const range = lineRange(source, last);
+    const inline = source.slice(range.start, last.start).trim() !== '';
+    ranges.push({
+        start: range.start, end: range.end,
+        replacement: blocks.length ? blocks.join('\n') + (inline ? '' : '\n') : undefined,
+    });
+}
+
+// --------------------------------------------------------------- page subtrees
+
+function usedObjectNames(root: XmlNode): Set<string> {
+    const names = new Set<string>();
+    const visit = (node: XmlNode): void => {
+        if (namedObjects.has(node.tag) && node.attrs.name) { names.add(node.attrs.name); }
+        node.children.forEach(visit);
+    };
+    visit(root);
+    return names;
+}
+
+function uniqueObjectName(root: XmlNode, base: string): string {
+    const names = usedObjectNames(root);
+    let name = base;
+    for (let suffix = 2; names.has(name); suffix++) { name = base + '_' + suffix; }
+    return name;
+}
+
+/** A page may only disappear when nothing but z-order/tab-order refers to it. */
+function pageReferenceIsSafe(root: XmlNode, name: string): boolean {
+    if (!name) { return true; }
+    let safe = true;
+    const visit = (node: XmlNode, parent?: XmlNode): void => {
+        if (node.text.trim() === name && (node.tag === 'sender' || node.tag === 'receiver'
+            || (node.tag === 'cstring' && parent?.tag === 'property' && parent.attrs.name === 'buddy'))) {
+            safe = false;
+        }
+        node.children.forEach((child) => visit(child, node));
+    };
+    visit(root);
+    return safe;
+}
+
+function insertBeforeClose(source: string, widget: UiWidget, blocks: string[], indent: string): XmlRange | undefined {
+    const close = source.lastIndexOf('</' + widget.node.tag, widget.node.end - 1);
+    if (close < widget.node.openEnd) { return undefined; }
+    const lineStart = source.lastIndexOf('\n', close - 1) + 1;
+    const prefix = source.slice(lineStart, close);
+    const body = blocks.join('\n');
+    return prefix.trim()
+        ? { start: close, end: close, replacement: body + '\n' + indent }
+        : { start: lineStart, end: close, replacement: body + '\n' + prefix };
+}
+
+function isRootWidget(root: XmlNode, widget: UiWidget): boolean {
+    return root.children.some((child) => child.tag === 'widget'
+        && (child === widget.node || child.start === widget.node.start));
+}
+
+function resolveWidget(index: UiIndex, widget: UiWidget): UiWidget | undefined {
+    if (!widget || typeof widget !== 'object' || !widget.node) { return undefined; }
+    const name = typeof widget.name === 'string' && widget.name ? widget.name : widget.node.attrs.name ?? '';
+    if (!name) { return undefined; }
+    const entries = (widget.node.tag === 'spacer' ? index.spacers : index.widgets).get(name) ?? [];
+    return entries.find((entry) => entry.node.start === widget.node.start) ?? entries[0];
+}
+
+function resolveWidgets(source: string, root: XmlNode, targets: UiWidget[]): UiWidget[] {
+    const index = indexUi(root, source);
+    const out: UiWidget[] = [];
+    const seen = new Set<number>();
+    for (const target of Array.isArray(targets) ? targets : []) {
+        const widget = resolveWidget(index, target);
+        if (!widget || seen.has(widget.node.start)) { continue; }
+        seen.add(widget.node.start);
+        out.push(widget);
+    }
+    return out;
+}
+
+/**
+ * Morph a widget into another class of its group (plus the safe cross-group page
+ * conversions, see `morphWidgetCandidates`).
+ */
+export function morphWidget(source: string, widget: UiWidget, to: string): EditResult {
+    const target = typeof to === 'string' ? to.trim() : '';
+    if (!isWidgetClassName(target)) { return { error: localize('Enter a valid widget class name') }; }
+    const root = parseXml(source);
+    if (!root) { return { error: localize('The form could not be read') }; }
+    const current = resolveWidget(indexUi(root, source), widget);
+    if (!current) { return { error: localize('The widget is no longer part of the form') }; }
+    if (isRootWidget(root, current)) { return { error: localize('The root widget of the form cannot be morphed') }; }
+    if (current.cls === target) { return { text: source }; }
+
+    const pages = current.node.children.filter((child) => child.tag === 'widget');
+    if (!morphWidgetCandidates(current.cls, pages.length).includes(target)) {
+        return { error: localize('{0} cannot be morphed into {1}', current.cls, target) };
+    }
+
+    const sourcePage = pageAttribute(current.cls);
+    const targetPage = pageAttribute(target);
+    const wrap = !sourcePage && !!targetPage;
+    const unwrap = !!sourcePage && !targetPage;
+    const childIndent = indentOf(source, current.node.start) + ' ';
+    const opening = source.slice(current.node.start, current.node.openEnd);
+    const selfClosing = opening.endsWith('/>');
+    let openingReplacement = xmlOpeningWithAttribute(opening, 'class', target);
+    const ranges: XmlRange[] = [];
+
+    // 1. properties the target class does not have
+    const supported = classProperties(target);
+    for (const [name, prop] of current.props) {
+        if (prop.node.attrs.stdset === '0') { continue; }   // dynamic property: keep
+        if (supported && !propertySupported(target, name)) {
+            ranges.push(lineRange(source, prop.node));
+            continue;
+        }
+        const kind = NUMERIC_VALUE_KINDS[target];
+        const value = prop.node.children[0];
+        if (kind && name === 'value' && value && value.tag !== kind
+            && (value.tag === 'number' || value.tag === 'double')) {
+            const number = Number(prop.value);
+            const text = kind === 'double'
+                ? String(Number.isFinite(number) ? number : 0)
+                : String(Math.round(Number.isFinite(number) ? number : 0));
+            ranges.push({ start: value.start, end: value.end, replacement: '<' + kind + '>' + text + '</' + kind + '>' });
+        }
+    }
+
+    // 2. item lists the target class does not support
+    const targetShape = itemShape(target);
+    if (targetShape !== undefined) {
+        morphItemRanges(source, current, itemShape(current.cls) ?? 'none', targetShape, childIndent, ranges);
+    }
+
+    // 3. page titles / labels follow the target container
+    if (!wrap && !unwrap) {
+        for (const page of pages) {
+            for (const attribute of page.children) {
+                if (attribute.tag !== 'attribute') { continue; }
+                const name = attribute.attrs.name;
+                if (name !== 'title' && name !== 'label') { continue; }
+                if (targetPage === name) { continue; }
+                if (targetPage) {
+                    ranges.push({
+                        start: attribute.start, end: attribute.openEnd,
+                        replacement: xmlOpeningWithAttribute(
+                            source.slice(attribute.start, attribute.openEnd), 'name', targetPage),
+                    });
+                } else {
+                    ranges.push(lineRange(source, attribute));
+                }
+            }
+        }
+    }
+
+    // 4. wrap the content into one page / lift the single page back up
+    if (wrap) {
+        const pageName = uniqueObjectName(root, target === 'QTabWidget' ? 'tab' : 'page');
+        const attribute = PAGE_ATTRIBUTES[target];
+        const caption = target === 'QTabWidget' ? 'Tab 1' : 'Page 1';
+        const page = (body: string): string => childIndent
+            + '<widget class="QWidget" name="' + escapeXmlAttribute(pageName) + '">\n'
+            + childIndent + ' <attribute name="' + attribute + '">\n'
+            + childIndent + '  <string>' + escapeXml(caption) + '</string>\n'
+            + childIndent + ' </attribute>'
+            + (body ? '\n' + body : '')
+            + '\n' + childIndent + '</widget>';
+        const content = current.node.children.filter((child) => child.tag !== 'property' && child.tag !== 'attribute');
+        if (!content.length) {
+            if (selfClosing) {
+                openingReplacement = openingReplacement.slice(0, -2) + '>\n' + page('')
+                    + '\n' + childIndent + '</' + current.node.tag + '>';
+            } else {
+                const range = insertBeforeClose(source, current, [page('')], childIndent);
+                if (range) { ranges.push(range); }
+            }
+        } else {
+            const first = content[0];
+            const last = content[content.length - 1];
+            const lineStart = lineStartOf(source, first);
+            const inline = source.slice(lineStart, first.start).trim() !== '';
+            const start = inline ? first.start : lineStart;
+            const body = shiftBlock(source.slice(start, last.end), inline ? '' : childIndent, childIndent + ' ');
+            ranges.push({ start, end: last.end, replacement: (inline ? '\n' : '') + page(body) });
+        }
+    } else if (unwrap) {
+        const page = pages[0];
+        if (page) {
+            const name = page.attrs.name ?? '';
+            if (!pageReferenceIsSafe(root, name)) {
+                return { error: localize('The page {0} is used by a connection and cannot be removed', name) };
+            }
+            const lifted = page.children.filter((child) => child.tag !== 'property' && child.tag !== 'attribute');
+            const range = lineRange(source, page);
+            if (!lifted.length) {
+                ranges.push(range);
+            } else {
+                const start = lineStartOf(source, lifted[0]);
+                const block = shiftBlock(source.slice(start, lifted[lifted.length - 1].end),
+                    indentOf(source, lifted[0].start), childIndent);
+                ranges.push({ start: range.start, end: range.end, replacement: block + '\n' });
+            }
+            for (const child of current.node.children) {
+                if ((child.tag === 'zorder' || child.tag === 'tabstop') && child.text.trim() === name) {
+                    ranges.push(lineRange(source, child));
+                }
+            }
+            if (name) {
+                for (const order of root.children.filter((child) => child.tag === 'tabstops')) {
+                    for (const stop of order.children) {
+                        if (stop.tag === 'tabstop' && stop.text.trim() === name) {
+                            ranges.push(lineRange(source, stop));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ranges.push({ start: current.node.start, end: current.node.openEnd, replacement: openingReplacement });
+    const text = rewriteRanges(source, ranges);
+    return parseXml(text) ? { text } : { error: localize('The form could not be updated') };
+}
+
+export interface WidgetPromotion {
+    cls: string;
+    base: string;
+    header: string;
+    global: boolean;
+}
+
+/** The `<customwidget>` declarations of a form, i.e. the promoted widget classes. */
+export function widgetPromotions(root: XmlNode): WidgetPromotion[] {
+    const list = root?.children.find((node) => node.tag === 'customwidgets');
+    if (!list) { return []; }
+    const out: WidgetPromotion[] = [];
+    for (const node of list.children) {
+        if (node.tag !== 'customwidget') { continue; }
+        const cls = childText(node, 'class');
+        const base = childText(node, 'extends');
+        const headerNode = node.children.find((child) => child.tag === 'header');
+        const header = headerNode?.text.trim() ?? '';
+        if (!cls || !base || !header) { continue; }
+        out.push({ cls, base, header, global: headerNode?.attrs.location === 'global' });
+    }
+    return out;
+}
+
+function normalizePromotion(definition: WidgetPromotion): { value?: WidgetPromotion; error?: string } {
+    if (!definition || typeof definition !== 'object') {
+        return { error: localize('Enter a valid custom widget') };
+    }
+    const cls = typeof definition.cls === 'string' ? definition.cls.trim() : '';
+    const base = typeof definition.base === 'string' ? definition.base.trim() : '';
+    const header = typeof definition.header === 'string' ? definition.header.trim() : '';
+    if (!isWidgetClassName(cls) || !isWidgetClassName(base)) {
+        return { error: localize('Enter a valid C++ class name') };
+    }
+    if (!isHeaderName(header)) { return { error: localize('Enter a valid header name') }; }
+    if (cls === base) { return { error: localize('The promoted class must differ from its base class') }; }
+    return { value: { cls, base, header, global: definition.global === true } };
+}
+
+function customWidgetXml(promotion: WidgetPromotion, indent: string): string {
+    const inner = indent + ' ';
+    const header = promotion.global
+        ? '<header location="global">' + escapeXml(promotion.header) + '</header>'
+        : '<header>' + escapeXml(promotion.header) + '</header>';
+    return indent + '<customwidget>\n'
+        + inner + '<class>' + escapeXml(promotion.cls) + '</class>\n'
+        + inner + '<extends>' + escapeXml(promotion.base) + '</extends>\n'
+        + inner + header + '\n'
+        + indent + '</customwidget>';
+}
+
+function insertTopLevelBlock(source: string, root: XmlNode, block: string): EditResult {
+    const before = root.children.find((node) => ['resources', 'connections', 'tabstops'].includes(node.tag));
+    return insertChildXml(source, root, block, before?.start);
+}
+
+/**
+ * Promote the selected widgets (all of the same class) to a custom class and register
+ * its `<customwidget>` definition once. A matching definition is reused, a conflicting
+ * one is rejected.
+ */
+export function promoteWidgets(source: string, targets: UiWidget[], definition: WidgetPromotion): EditResult {
+    const normalized = normalizePromotion(definition);
+    if (!normalized.value) { return { error: normalized.error }; }
+    const promotion = normalized.value;
+    const root = parseXml(source);
+    if (!root) { return { error: localize('The form could not be read') }; }
+    const resolved = resolveWidgets(source, root, targets);
+    if (!resolved.length) { return {}; }
+    if (resolved.some((widget) => isRootWidget(root, widget))) {
+        return { error: localize('The root widget of the form cannot be promoted') };
+    }
+    const existing = widgetPromotions(root).find((entry) => entry.cls === promotion.cls);
+    if (existing && (existing.base !== promotion.base || existing.header !== promotion.header
+        || existing.global !== promotion.global)) {
+        return { error: localize('A different custom widget definition for {0} already exists', promotion.cls) };
+    }
+    if (resolved.every((widget) => widget.cls === promotion.cls)) { return { text: source }; }
+    if (resolved.some((widget) => widget.cls !== resolved[0].cls)) {
+        return { error: localize('Select widgets of the same class to promote') };
+    }
+    if (resolved[0].cls !== promotion.base) {
+        return { error: localize('{0} can only be promoted from {1} widgets', promotion.cls, promotion.base) };
+    }
+
+    let text = rewriteRanges(source, resolved.map((widget) => ({
+        start: widget.node.start, end: widget.node.openEnd,
+        replacement: xmlOpeningWithAttribute(source.slice(widget.node.start, widget.node.openEnd), 'class', promotion.cls),
+    })));
+    if (!existing) {
+        const parsed = parseXml(text);
+        if (!parsed) { return { error: localize('The form could not be read') }; }
+        const rootIndent = indentOf(text, parsed.start);
+        const block = customWidgetXml(promotion, rootIndent + '  ');
+        const list = parsed.children.find((node) => node.tag === 'customwidgets');
+        const inserted = list ? insertChildXml(text, list, block)
+            : insertTopLevelBlock(text, parsed,
+                rootIndent + ' <customwidgets>\n' + block + '\n' + rootIndent + ' </customwidgets>');
+        if (inserted.text === undefined) { return inserted; }
+        text = inserted.text;
+    }
+    return parseXml(text) ? { text } : { error: localize('The form could not be updated') };
+}
+
+/**
+ * Demote the selected promoted widgets back to the base class of their registered
+ * `<customwidget>`. The definition stays in the form so it can be reused.
+ */
+export function demoteWidgets(source: string, targets: UiWidget[]): EditResult {
+    const root = parseXml(source);
+    if (!root) { return { error: localize('The form could not be read') }; }
+    const resolved = resolveWidgets(source, root, targets);
+    if (!resolved.length) { return {}; }
+    if (resolved.some((widget) => isRootWidget(root, widget))) {
+        return { error: localize('The root widget of the form cannot be demoted') };
+    }
+    if (resolved.some((widget) => widget.cls !== resolved[0].cls)) {
+        return { error: localize('Select widgets of the same class to demote') };
+    }
+    const cls = resolved[0].cls;
+    const promotion = widgetPromotions(root).find((entry) => entry.cls === cls);
+    if (!promotion) { return { error: localize('{0} is not a promoted widget', cls) }; }
+    return {
+        text: rewriteRanges(source, resolved.map((widget) => ({
+            start: widget.node.start, end: widget.node.openEnd,
+            replacement: xmlOpeningWithAttribute(
+                source.slice(widget.node.start, widget.node.openEnd), 'class', promotion.base),
+        }))),
+    };
+}

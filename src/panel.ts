@@ -14,6 +14,7 @@ import {
     LayoutWidget, LAYOUT_CLASSES, MAX_GRID_TRACKS, SpacerProperties, defaultSpacerProperties, shiftedGridCell,
     editItemMatrix, imagePropertyValue, includeUiResource, indexUi, insertPage, insertWidget, isEditableKind, itemMatrix, listItems, moveItem, parseXml, removeItem,
     STRUCTURED_KINDS, ICON_FIELDS, iconValues, isIconField, UiProp,
+    demoteWidgets, morphWidget, morphWidgetCandidates, promoteWidgets, widgetPromotions,
     packBoxLayout, removeWidgets, renameWidget, reparentWidgets, swapPages, trailingSpacerItem,
     fontOverrideFields, resetProperty, removeXmlNodeAttribute, setCompoundField, setItemText,
     setWidgetAttribute, setWidgetProperty, setXmlNodeAttribute, singleWidgetUi,
@@ -651,6 +652,8 @@ interface Session {
     /** Last render result; resent when the webview reloads, otherwise the panel stays empty */
     lastPayload?: RenderPayload;
     renderedText?: string;
+    /** Text of the frame the last context menu was built on; its action must find it again */
+    menuSnapshot?: string;
     /** Runtime overrides for the preview only (switching tabs, ...), never written back */
     overrides: Record<string, Record<string, unknown>>;
     /** Minimal inverse patches for designer edits. External edits invalidate these offsets. */
@@ -1852,6 +1855,9 @@ export class PreviewManager implements vscode.Disposable {
                 const paths = Array.isArray(msg.paths) ? (msg.paths as number[][]) : [p];
                 const tab = typeof msg.tab === 'number' ? msg.tab : undefined;
                 const clipboard = await vscode.env.clipboard.readText().then(text => !!readWidgetClipboard(text), () => false);
+                // The action has to find this exact document again: the menu and its single undo
+                // step are built from the text of the frame the user is looking at.
+                session.menuSnapshot = session.renderedText;
                 this.post(session, { type: 'menu', path: p, tab, items: this.menuFor(session, p, paths, tab, clipboard), request: msg.request });
                 break;
             }
@@ -1870,6 +1876,21 @@ export class PreviewManager implements vscode.Disposable {
                     await this.enqueue(session, () => this.editClipboard(session, id, p, paths, { point, selectionEpoch }));
                 } else if (id.startsWith('designer:') && Array.isArray(p) && msg.tab === undefined) {
                     await this.enqueue(session, () => this.editDesignerAction(session, id, paths.length ? paths : [p]));
+                } else if (Array.isArray(p) && msg.tab === undefined && (id.startsWith('morph:')
+                    || id.startsWith('promote:') || id === 'promoteCustom' || id === 'demote')) {
+                    // Qt Designer's "Change into" and "Promote to": the id carries a class name,
+                    // so only a plain C++ identifier gets through, and the action re-checks the
+                    // class against the document it is about to write.
+                    const target = paths.length ? paths : [p];
+                    if (id.startsWith('morph:') && PROMOTION_CLASS.test(id.slice(6))) {
+                        await this.enqueue(session, () => this.morphSelection(session, id.slice(6), target));
+                    } else if (id === 'demote') {
+                        await this.enqueue(session, () => this.demoteSelection(session, target));
+                    } else if (id === 'promoteCustom') {
+                        await this.promoteDialog(session, target);
+                    } else if (id.startsWith('promote:') && PROMOTION_CLASS.test(id.slice(8))) {
+                        await this.enqueue(session, () => this.promoteSelection(session, id.slice(8), target));
+                    }
                 } else if (id === 'editStyleSheet' && Array.isArray(p) && paths.length <= 1 && msg.tab === undefined) {
                     await this.openStyleSheet(session, p);
                 } else if (id === 'delete') {
@@ -2162,6 +2183,224 @@ export class PreviewManager implements vscode.Disposable {
         session.propsEpoch = (session.propsEpoch ?? 0) + 1;
         session.fastRender = true;
         await this.applyText(session, result.text, true, undefined, { baseText: text, allowTextResize: true });
+    }
+
+    /**
+     * The selection a morph / promote / restore write may touch, checked against the document
+     * that is current when the write happens: every path is a declared `<widget>` of one and the
+     * same class, none of them the form root, a design-time spacer, a layout, a Designer
+     * internal, or a class Qt Designer refuses to promote (the blacklist above).
+     *
+     * A *container* that holds a layout (a QGroupBox with a QVBoxLayout, a QWidget with a form
+     * layout) is an ordinary widget and keeps its menus: only the `<layout>` element itself is a
+     * layout, and clipboardSelection already refuses it through `node.tag !== 'widget'`. Filtering
+     * on `flat.layoutClass` here used to hide "Change into" / "Promote to" for exactly those
+     * containers.
+     */
+    private promotionTargets(session: Session, paths: number[][], index = session.index) {
+        if (!paths.length) { return undefined; }
+        const selected = this.clipboardSelection(session, paths, index);
+        if (selected.size !== paths.length) { return undefined; }
+        const widgets: UiWidget[] = [];
+        let cls: string | undefined;
+        for (const [widget, flat] of selected) {
+            if (!flat.path.length || flat.internal || flat.draftSpacer || flat.spacer
+                || !isPromotableClass(widget.cls)) { return undefined; }
+            if (cls !== undefined && cls !== widget.cls) { return undefined; }
+            cls = widget.cls;
+            widgets.push(widget);
+        }
+        return cls === undefined ? undefined
+            : { widgets, cls, names: widgets.map((widget) => widget.name) };
+    }
+
+    /** The `<customwidget>` definitions of the text a class action is about to write. */
+    private promotionsOf(session: Session, text: string): WidgetPromotion[] {
+        const root = parseXml(text);
+        return root ? widgetPromotions(root) : [];
+    }
+
+    /**
+     * The "Change into" and "Promote to" group of Qt Designer's widget task menu, right below the
+     * task entries. A widget that is promoted already only gets "Go to base class", a plain
+     * widget only the two submenus. The tab pseudo selection never gets them.
+     */
+    private classMenuGroup(session: Session, pathArr: number[], paths: number[][], tab?: number): MenuItem[] {
+        if (tab !== undefined) { return []; }
+        const selection = paths.length ? paths : [pathArr];
+        const group = this.promotionTargets(session, selection);
+        if (!group) { return []; }
+        const custom = Object.entries(session.index.customWidgets);
+        const promoted = custom.find(([name]) => name === group.cls);
+        if (promoted) {
+            return [{ id: 'demote', label: vscode.l10n.t('Go to base class ({0})', promoted[1]), enabled: true }];
+        }
+        const out: MenuItem[] = [];
+        if (selection.length === 1) {
+            const morph = morphMenuItems(group.cls, pageCountOf(group.widgets[0]));
+            if (morph.length) {
+                out.push({ id: 'morphMenu', label: vscode.l10n.t('Change into'), enabled: true, items: morph });
+            }
+        }
+        // Only a custom widget whose <extends> names exactly the selected class can take it over
+        const targets = custom.filter(([name, base]) => base === group.cls && isPromotableClass(name))
+            .map(([name]) => ({ id: 'promote:' + name, label: name, enabled: true }));
+        out.push({
+            id: 'promoteMenu', label: vscode.l10n.t('Promote to'), enabled: true,
+            items: [...targets,
+                ...(targets.length ? [{ id: 'sep', label: '', enabled: false, sep: true } as MenuItem] : []),
+                { id: 'promoteCustom', label: vscode.l10n.t('Promote to…'), enabled: true }],
+        });
+        return out;
+    }
+
+    /** The menu was opened on a selection this document does not have any more. */
+    private staleClassMenu(session: Session): void {
+        void vscode.window.showWarningMessage(vscode.l10n.t(
+            'The form changed. Open the context menu again.'));
+        void this.render(session, true);
+    }
+
+    /**
+     * One write for morph / promote / restore. A morph drops the properties the new class does
+     * not know, so the text shrinks on purpose: guarded by the base text of the frame the menu
+     * was opened on, and the result has to be valid .ui XML holding every selected widget.
+     */
+    private async applyClassEdit(session: Session, base: string, result: EditResult,
+        names: string[], failure: string): Promise<boolean> {
+        if (result.text === undefined) {
+            void vscode.window.showWarningMessage(vscode.l10n.t('Qt Designer: {0}', result.error ?? failure));
+            return false;
+        }
+        if (result.text === base) { return false; }
+        const edited = indexUi(parseXml(result.text));
+        if (names.some((name) => !edited.widgets.has(name))) {
+            this.log.appendLine('[guard] refused the class edit: the result is no longer valid .ui XML');
+            void vscode.window.showErrorMessage(vscode.l10n.t(
+                'Qt Designer: The result of the change looks wrong, aborted (see the output panel)'));
+            return false;
+        }
+        session.propsEpoch = (session.propsEpoch ?? 0) + 1;
+        session.fastRender = true;
+        return this.applyText(session, result.text, true, undefined,
+            { baseText: base, allowShrink: true, allowTextResize: true });
+    }
+
+    /**
+     * The document the context menu was drawn on must still be current when its action runs: the
+     * menu, the promotion definition and the undo step all come from that one text. A change in
+     * between — typed text, another edit, a late answer from an input dialog — is refused
+     * instead of written over.
+     */
+    private promotionSnapshot(session: Session, text: string): boolean {
+        if (text === session.menuSnapshot) { return true; }
+        this.staleClassMenu(session);
+        return false;
+    }
+
+    /** "Change into": morph the single selected widget into another Qt class. */
+    private async morphSelection(session: Session, to: string, paths: number[][]): Promise<void> {
+        const { text, index } = await this.freshIndex(session);
+        if (!this.promotionSnapshot(session, text)) { return; }
+        const selection = paths.length === 1 ? this.promotionTargets(session, paths, index) : undefined;
+        const widget = selection?.widgets[0];
+        if (!selection || !widget || to === selection.cls
+            || !morphWidgetCandidates(selection.cls, pageCountOf(widget)).includes(to)) {
+            this.staleClassMenu(session); return;
+        }
+        await this.applyClassEdit(session, text, morphWidget(text, widget, to), selection.names,
+            vscode.l10n.t('Failed to change the widget into {0}', to));
+    }
+
+    /** "Go to base class": drop the promotion of every selected widget. */
+    private async demoteSelection(session: Session, paths: number[][]): Promise<void> {
+        const { text, index } = await this.freshIndex(session);
+        if (!this.promotionSnapshot(session, text)) { return; }
+        const selection = this.promotionTargets(session, paths, index);
+        const promotion = selection
+            ? this.promotionsOf(session, text)
+                .find((item) => item.cls === selection.cls) : undefined;
+        if (!selection || !promotion) { this.staleClassMenu(session); return; }
+        await this.applyClassEdit(session, text, demoteWidgets(text, selection.widgets), selection.names,
+            vscode.l10n.t('Failed to restore the base class'));
+    }
+
+    /** "Promote to" a custom widget the form declares already; <extends> must name this class. */
+    private async promoteSelection(session: Session, cls: string, paths: number[][]): Promise<void> {
+        const { text, index } = await this.freshIndex(session);
+        if (!this.promotionSnapshot(session, text)) { return; }
+        const selection = this.promotionTargets(session, paths, index);
+        if (!selection) { this.staleClassMenu(session); return; }
+        const found = this.promotionsOf(session, text)
+            .find((item) => item.cls === cls);
+        if (!found) {
+            void vscode.window.showWarningMessage(vscode.l10n.t('Qt Designer: {0}',
+                vscode.l10n.t('{0} is no custom widget of this form', cls)));
+            return;
+        }
+        // a hand-made menu id must not promote to a class that extends another base class
+        if (found.base !== selection.cls) {
+            void vscode.window.showWarningMessage(vscode.l10n.t('Qt Designer: {0}',
+                vscode.l10n.t('{0} does not extend {1}', cls, selection.cls)));
+            return;
+        }
+        await this.applyClassEdit(session, text,
+            promoteWidgets(text, selection.widgets, found), selection.names,
+            vscode.l10n.t('Failed to promote the widget'));
+    }
+
+    /**
+     * "Promote to…": Qt Designer's promotion dialog as the input boxes VS Code offers. Esc or an
+     * empty answer at any step writes nothing; the answers are checked again against the document
+     * that is current when the write happens, so a change during the dialogs is never overwritten.
+     */
+    private async promoteDialog(session: Session, paths: number[][]): Promise<void> {
+        const { index } = await this.freshIndex(session);
+        const opened = this.promotionTargets(session, paths, index);
+        if (!opened) { this.staleClassMenu(session); return; }
+        const base = opened.cls;
+        const qtClasses = new Set(paletteGroups().flatMap(([, entries]) => entries.map((e) => e.cls)));
+        const typed = await vscode.window.showInputBox({
+            prompt: vscode.l10n.t('Class name'), placeHolder: 'My' + base,
+            validateInput: (value) => promotionClassError(value ?? '', base,
+                Object.keys(session.index.customWidgets), qtClasses),
+        });
+        if (!typed || session.disposed) { return; }
+        const header = await vscode.window.showInputBox({
+            prompt: vscode.l10n.t('Header file'), value: typed.trim() + '.h',
+            validateInput: (value) => promotionHeaderError(value ?? ''),
+        });
+        if (!header || session.disposed) { return; }
+        const scope = await vscode.window.showQuickPick([
+            { label: vscode.l10n.t('Local include'), detail: '"' + header.trim() + '"', global: false },
+            { label: vscode.l10n.t('Global include'), detail: '<' + header.trim() + '>', global: true },
+        ], { title: vscode.l10n.t('Include mode'), placeHolder: vscode.l10n.t('How the header is included') });
+        if (!scope || session.disposed) { return; }
+        const cls = typed.trim();
+        const headerFile = header.trim();
+        const global = scope.global === true;
+        await this.enqueue(session, async () => {
+            const { text, index: fresh } = await this.freshIndex(session);
+            if (!this.promotionSnapshot(session, text)) { return; }
+            const selection = this.promotionTargets(session, paths, fresh);
+            if (!selection || selection.cls !== base) { this.staleClassMenu(session); return; }
+            const custom = this.promotionsOf(session, text);
+            const error = promotionClassError(cls, base, custom.map((item) => item.cls), qtClasses)
+                ?? promotionHeaderError(headerFile);
+            if (error) {
+                void vscode.window.showWarningMessage(vscode.l10n.t('Qt Designer: {0}', error));
+                return;
+            }
+            // the same name may have been promoted to another base class in the meantime
+            if (custom.some((item) => item.cls === cls && item.base !== base)) {
+                void vscode.window.showWarningMessage(vscode.l10n.t('Qt Designer: {0}',
+                    vscode.l10n.t('{0} does not extend {1}', cls, base)));
+                return;
+            }
+            await this.applyClassEdit(session, text, promoteWidgets(text, selection.widgets,
+                { cls, base, header: headerFile, global }), selection.names,
+                vscode.l10n.t('Failed to promote the widget'));
+        });
     }
 
     private async openPalette(session: Session, msg: Record<string, unknown>): Promise<void> {
@@ -3197,7 +3436,10 @@ export class PreviewManager implements vscode.Disposable {
                     : vscode.l10n.t('Delete widget'), enabled: true });
             }
         }
-        const groups: MenuItem[][] = [tasks.filter(it => it.enabled || it.sep), pages.length
+        // Qt Designer's widget task menu: "Change into" and "Promote to" right below the task
+        // entries, and never for a tab or page title (the tab pseudo selection).
+        const classMenu = this.classMenuGroup(session, pathArr, paths, tab);
+        const groups: MenuItem[][] = [tasks.filter(it => it.enabled || it.sep), classMenu, pages.length
             ? [{ id: 'pageActions', label: vscode.l10n.t('Page'), enabled: true, items: pages }] : [], arrangement, edit,
         layout.length ? [{ id: 'layoutActions', label: vscode.l10n.t('Lay out'), enabled: true, items: layout }] : [],
         [{ id: 'reveal', label: vscode.l10n.t('Go to source'), enabled: !!line },
@@ -4974,9 +5216,119 @@ const LAYOUT_WIDGET_NAMES: Record<LayoutClass, string> = {
     QGridLayout: 'gridLayoutWidget', QFormLayout: 'formLayoutWidget',
 };
 
-/** Left widget box: categories, order and labels mirror Qt Designer's widgetbox.xml. */
-function paletteHtml(): string {
-    const groups: [string, PaletteEntry[]][] = [
+/**
+ * Qt Designer never promotes or morphs these classes: the design-time pseudo widgets (the line
+ * is a QFrame with a shape, a spacer is a QSpacerItem), the classes whose promotion breaks the
+ * form (the main window, the dialog, the MDI area) and the Designer and layout internals.
+ */
+const NON_PROMOTABLE = new Set(['Line', 'QAction', 'QSpacerItem', 'QMainWindow', 'QDialog',
+    'QMdiArea', 'QMdiSubWindow']);
+
+/**
+ * A class name Designer accepts in <class> and <extends>: a C++ identifier, optionally namespace
+ * qualified (`acme::Button`). The same shape as uiXml.isWidgetClassName, which the promote /
+ * morph writes check: a stricter pattern here would build a `promote:acme::Button` menu entry
+ * that the action then silently refuses.
+ */
+const PROMOTION_CLASS = /^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*$/;
+
+/** One entry of <customwidgets>: the class, the base it extends, the header, global include. */
+type WidgetPromotion = { cls: string; base: string; header: string; global: boolean };
+
+/** Scope check of the context menu: which class may be promoted, morphed or restored at all. */
+function isPromotableClass(cls: string): boolean {
+    return !!cls && !NON_PROMOTABLE.has(cls) && !isSpacerClass(cls) && !isLayoutClass(cls)
+        && !cls.startsWith('QDesigner') && !cls.startsWith('QLayout');
+}
+
+/**
+ * Widget-box label of every class. The box draws the orientation variants of QScrollBar and
+ * QSlider twice; the morph menu has one entry per class and shows the neutral label.
+ */
+function morphLabels(): Map<string, string> {
+    const labels = new Map<string, string>();
+    const twice = new Set<string>();
+    for (const [, entries] of paletteGroups()) {
+        for (const entry of entries) {
+            if (labels.has(entry.cls)) { twice.add(entry.cls); continue; }
+            labels.set(entry.cls, entry.label);
+        }
+    }
+    for (const cls of twice) {
+        labels.set(cls, cls === 'QScrollBar' ? vscode.l10n.t('Scroll Bar') : vscode.l10n.t('Slider'));
+    }
+    return labels;
+}
+
+/** Pages of a widget, counted the way the morph rules do: its direct `<widget>` children. */
+function pageCountOf(widget: UiWidget): number {
+    return widget.node.children.filter((child) => child.tag === 'widget').length;
+}
+
+/**
+ * "Change into": the classes the XML helper lets this widget become, drawn in the group order of
+ * Qt Designer's widget box with its labels; a candidate outside the box comes in a last group.
+ * The page count decides the simple/page rules, so the menu and the action must pass the same one.
+ */
+function morphMenuItems(cls: string, pageCount: number): MenuItem[] {
+    const candidates = [...new Set(morphWidgetCandidates(cls, pageCount))]
+        .filter((target) => target !== cls && isPromotableClass(target));
+    const labels = morphLabels();
+    const items: MenuItem[] = [];
+    const used = new Set<string>();
+    const add = (target: string): void => {
+        if (used.has(target)) { return; }
+        used.add(target);
+        items.push({ id: 'morph:' + target, label: labels.get(target) ?? target, enabled: true });
+    };
+    for (const [, entries] of paletteGroups()) {
+        const group = entries.filter((entry) => candidates.includes(entry.cls));
+        if (!group.length) { continue; }
+        if (items.length) { items.push({ id: 'sep', label: '', enabled: false, sep: true }); }
+        group.forEach((entry) => add(entry.cls));
+    }
+    const rest = candidates.filter((target) => !used.has(target));
+    if (rest.length) {
+        if (items.length) { items.push({ id: 'sep', label: '', enabled: false, sep: true }); }
+        rest.forEach(add);
+    }
+    return items;
+}
+
+/**
+ * Name check of the "Promote to…" dialog: Designer writes the name into <class>, so it has to be
+ * a plain identifier that is neither a Qt widget class nor already promoted in this form.
+ */
+function promotionClassError(value: string, base: string, custom: readonly string[],
+    qtClasses: ReadonlySet<string>): string | undefined {
+    const cls = value.trim();
+    if (!PROMOTION_CLASS.test(cls)) { return vscode.l10n.t('Enter a valid C++ class name'); }
+    if (cls === base) { return vscode.l10n.t('The class name must differ from the base class {0}', base); }
+    if (!isPromotableClass(cls) || qtClasses.has(cls)) {
+        return vscode.l10n.t('{0} is a Qt widget class and cannot be promoted', cls);
+    }
+    if (custom.includes(cls)) { return vscode.l10n.t('{0} is already promoted in this form', cls); }
+    return undefined;
+}
+
+/**
+ * The header goes into the .ui file verbatim, so only a plain file name or a relative path is
+ * accepted: no XML syntax, no backslash, no "..", no absolute path, no trailing slash.
+ */
+function promotionHeaderError(value: string): string | undefined {
+    const header = value.trim();
+    if (!header) { return vscode.l10n.t('Enter a header file name'); }
+    if (!/^[\w+.$/-]+$/.test(header) || header.includes('..') || /^[./]/.test(header)
+        || header.includes(':') || header.endsWith('/')) {
+        return vscode.l10n.t('This is not a valid header file name: {0}', header);
+    }
+    return undefined;
+}
+
+/** Left widget box: categories, order and labels mirror Qt Designer's widgetbox.xml.
+ * The "Change into" submenu reads the same table, so both use the same group order. */
+function paletteGroups(): [string, PaletteEntry[]][] {
+    return [
         [vscode.l10n.t('Layouts'), LAYOUT_CLASSES.map((cls) => ({
             cls, label: layoutLabel(cls), name: LAYOUT_WIDGET_NAMES[cls],
         }))],
@@ -5069,8 +5421,11 @@ function paletteHtml(): string {
             { cls: 'QOpenGLWidget', label: vscode.l10n.t('OpenGL Widget') },
         ]],
     ];
+}
+
+function paletteHtml(): string {
     const out: string[] = [];
-    for (const [title, items] of groups) {
+    for (const [title, items] of paletteGroups()) {
         out.push(`      <section class="pal-section" data-palette-group><div class="pal-group">${title}</div>`);
         out.push('      <div class="pal-grid">');
         for (const entry of items) {

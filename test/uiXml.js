@@ -691,6 +691,324 @@ console.log('\nWidget clipboard placement (Qt Designer formwindow.cpp paste)');
         ['ok', 'cancel'].map((name) => index(legacy.text).widgets.get(name)?.[0]?.layoutItem?.attrs.row), ['1', '2']);
 }
 
+console.log('\nMorph into / promote / demote');
+{
+    // ---------------------------------------------------------------- candidates
+    eq('a button morphs into the other buttons', uiXml.morphWidgetCandidates('QPushButton'),
+        ['QCheckBox', 'QRadioButton', 'QToolButton', 'QCommandLinkButton']);
+    eq('an unknown class has no morph candidates', uiXml.morphWidgetCandidates('QLabel'), []);
+    ok('the candidates are valid class names and never the current class',
+        uiXml.morphWidgetCandidates('QTableWidget').every((cls) => cls !== 'QTableWidget'
+            && uiXml.isWidgetClassName(cls)));
+    eq('a plain container can be wrapped into a page container',
+        uiXml.morphWidgetCandidates('QWidget').filter((cls) => ['QTabWidget', 'QStackedWidget', 'QToolBox'].includes(cls)),
+        ['QTabWidget', 'QStackedWidget', 'QToolBox']);
+    eq('a two-page container cannot become a plain container',
+        uiXml.morphWidgetCandidates('QTabWidget', 2).filter((cls) => ['QWidget', 'QFrame', 'QGroupBox'].includes(cls)), []);
+    eq('a one-page container can become a plain container',
+        uiXml.morphWidgetCandidates('QTabWidget', 1).filter((cls) => ['QWidget', 'QFrame', 'QGroupBox'].includes(cls)),
+        ['QWidget', 'QFrame', 'QGroupBox']);
+    eq('without a page count the cross-group entries stay hidden',
+        uiXml.morphWidgetCandidates('QToolBox').filter((cls) => ['QWidget', 'QFrame', 'QGroupBox'].includes(cls)), []);
+
+    // ------------------------------------------------------- morph: properties
+    const buttons = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<ui version="4.0">',
+        ' <class>Form</class>',
+        ' <widget class="QWidget" name="Form">',
+        '  <property name="geometry">',
+        '   <rect><x>0</x><y>0</y><width>400</width><height>300</height></rect>',
+        '  </property>',
+        '  <widget class="QPushButton" name="ok">',
+        '   <property name="geometry">',
+        '    <rect><x>10</x><y>20</y><width>80</width><height>30</height></rect>',
+        '   </property>',
+        '   <property name="text">',
+        '    <string>OK</string>',
+        '   </property>',
+        '   <property name="flat">',
+        '    <bool>true</bool>',
+        '   </property>',
+        '   <property name="autoDefault">',
+        '    <bool>false</bool>',
+        '   </property>',
+        '   <property name="styleSheet">',
+        '    <string notr="true">color: red</string>',
+        '   </property>',
+        '   <property name="role" stdset="0">',
+        '    <string>primary</string>',
+        '   </property>',
+        '  </widget>',
+        '  <zorder>ok</zorder>',
+        ' </widget>',
+        ' <connections>',
+        '  <connection>',
+        '   <sender>ok</sender>',
+        '   <signal>clicked()</signal>',
+        '   <receiver>Form</receiver>',
+        '   <slot>close()</slot>',
+        '  </connection>',
+        ' </connections>',
+        '</ui>',
+        '',
+    ].join('\n');
+    const morphedButton = uiXml.morphWidget(buttons, index(buttons).widgets.get('ok')[0], 'QToolButton');
+    ok('the class attribute is rewritten',
+        !!morphedButton.text && index(morphedButton.text).widgets.get('ok')[0].cls === 'QToolButton');
+    const toolButton = index(morphedButton.text).widgets.get('ok')[0];
+    ok('properties the target does not have are dropped',
+        !toolButton.props.has('flat') && !toolButton.props.has('autoDefault'));
+    ok('text, geometry, the style sheet and dynamic properties stay',
+        toolButton.props.get('text').value === 'OK'
+        && toolButton.props.get('geometry').value === '10,20,80,30'
+        && toolButton.props.get('styleSheet').value === 'color: red'
+        && toolButton.props.get('role').value === 'primary');
+    ok('connections and the z-order reference survive',
+        morphedButton.text.includes('<sender>ok</sender>') && morphedButton.text.includes('<zorder>ok</zorder>'));
+    ok('the untouched property blocks keep their indentation',
+        morphedButton.text.includes('   <property name="text">\n    <string>OK</string>\n   </property>'));
+    const morphedBack = uiXml.morphWidget(morphedButton.text, index(morphedButton.text).widgets.get('ok')[0], 'QPushButton');
+    ok('morphing back keeps the file from growing',
+        morphedBack.text.length <= buttons.length
+        && index(morphedBack.text).widgets.get('ok')[0].cls === 'QPushButton');
+
+    const spin = [
+        '<ui><widget class="QWidget" name="form">',
+        ' <widget class="QSpinBox" name="spin">',
+        '  <property name="value"><number>7</number></property>',
+        '  <property name="displayIntegerBase"><number>16</number></property>',
+        '  <property name="prefix"><string>$</string></property>',
+        ' </widget>',
+        '</widget></ui>',
+    ].join('\n');
+    const doubleSpin = uiXml.morphWidget(spin, index(spin).widgets.get('spin')[0], 'QDoubleSpinBox').text;
+    ok('an integer value becomes a double value',
+        doubleSpin.includes('<property name="value"><double>7</double></property>'));
+    ok('integer-only properties are dropped, shared ones stay',
+        !doubleSpin.includes('displayIntegerBase') && doubleSpin.includes('<string>$</string>'));
+    const intSpin = uiXml.morphWidget(doubleSpin, index(doubleSpin).widgets.get('spin')[0], 'QSpinBox').text;
+    ok('a double value becomes an integer value again',
+        intSpin.includes('<property name="value"><number>7</number></property>') && !intSpin.includes('<double>'));
+
+    const textEdit = [
+        '<ui><widget class="QWidget" name="form">',
+        ' <widget class="QTextEdit" name="edit">',
+        '  <property name="html"><string>&lt;p&gt;hi&lt;/p&gt;</string></property>',
+        '  <property name="plainText"><string>hi</string></property>',
+        '  <property name="acceptRichText"><bool>true</bool></property>',
+        ' </widget>',
+        '</widget></ui>',
+    ].join('\n');
+    const plainEdit = uiXml.morphWidget(textEdit, index(textEdit).widgets.get('edit')[0], 'QPlainTextEdit').text;
+    ok('rich text properties are dropped for a plain text edit',
+        !plainEdit.includes('name="html"') && !plainEdit.includes('acceptRichText'));
+    ok('the plain text stays', plainEdit.includes('name="plainText"'));
+
+    // ------------------------------------------------------------ morph: items
+    const table = [
+        '<ui><widget class="QWidget" name="form">',
+        ' <widget class="QTableWidget" name="table">',
+        '  <property name="showGrid"><bool>false</bool></property>',
+        '  <property name="rowCount"><number>2</number></property>',
+        '  <column><property name="text"><string>A</string></property></column>',
+        '  <row/>',
+        '  <item row="0" column="0">',
+        '   <property name="text"><string>a1</string></property>',
+        '  </item>',
+        ' </widget>',
+        '</widget></ui>',
+    ].join('\n');
+    const tableView = uiXml.morphWidget(table, index(table).widgets.get('table')[0], 'QTableView').text;
+    ok('a model view loses the item list',
+        !!tableView && !tableView.includes('<item') && !tableView.includes('<row') && !tableView.includes('<column'));
+    ok('the grid property stays, the row count goes',
+        tableView.includes('name="showGrid"') && !tableView.includes('rowCount'));
+
+    const list = [
+        '<ui><widget class="QWidget" name="form">',
+        ' <widget class="QListWidget" name="list">',
+        '  <item>',
+        '   <property name="text"><string>one</string></property>',
+        '  </item>',
+        '  <item>',
+        '   <property name="text"><string>two</string></property>',
+        '  </item>',
+        ' </widget>',
+        '</widget></ui>',
+    ].join('\n');
+    const treeWidget = uiXml.morphWidget(list, index(list).widgets.get('list')[0], 'QTreeWidget').text;
+    eq('list items survive as tree items',
+        uiXml.itemMatrix(index(treeWidget).widgets.get('list')[0], 'QTreeWidget').rows.map((row) => row.cells),
+        [['one'], ['two']]);
+    ok('a tree widget gets the column header of its items', treeWidget.includes('<column/>'));
+
+    const tree = [
+        '<ui><widget class="QWidget" name="form">',
+        ' <widget class="QTreeWidget" name="tree">',
+        '  <column><property name="text"><string>Name</string></property></column>',
+        '  <item>',
+        '   <property name="text"><string>parent</string></property>',
+        '   <item>',
+        '    <property name="text"><string>child</string></property>',
+        '   </item>',
+        '  </item>',
+        ' </widget>',
+        '</widget></ui>',
+    ].join('\n');
+    const flatList = uiXml.morphWidget(tree, index(tree).widgets.get('tree')[0], 'QListWidget').text;
+    ok('a list widget drops the column headers', !!flatList && !flatList.includes('<column'));
+    eq('nested tree items are flattened into list items',
+        uiXml.listItems(index(flatList).widgets.get('tree')[0]).map((item) => item.text), ['parent', 'child']);
+
+    // ------------------------------------------------------------- morph: pages
+    const tabs = [
+        '<ui><widget class="QWidget" name="form">',
+        ' <widget class="QTabWidget" name="tabs">',
+        '  <property name="tabPosition"><enum>QTabWidget::West</enum></property>',
+        '  <property name="currentIndex"><number>0</number></property>',
+        '  <widget class="QWidget" name="tab">',
+        '   <attribute name="title">',
+        '    <string>First</string>',
+        '   </attribute>',
+        '   <widget class="QLineEdit" name="entry"/>',
+        '  </widget>',
+        '  <widget class="QWidget" name="tab_2">',
+        '   <attribute name="title">',
+        '    <string>Second</string>',
+        '   </attribute>',
+        '  </widget>',
+        ' </widget>',
+        '</widget></ui>',
+    ].join('\n');
+    const toolbox = uiXml.morphWidget(tabs, index(tabs).widgets.get('tabs')[0], 'QToolBox').text;
+    ok('page titles become toolbox labels',
+        !!toolbox && toolbox.includes('<attribute name="label">') && !toolbox.includes('<attribute name="title">'));
+    ok('the tab position goes, the current index stays',
+        !toolbox.includes('tabPosition') && toolbox.includes('name="currentIndex"'));
+    ok('the pages and their children survive',
+        index(toolbox).widgets.has('tab') && index(toolbox).widgets.has('entry') && index(toolbox).widgets.has('tab_2'));
+    ok('a two-page container cannot become a plain widget',
+        !!uiXml.morphWidget(tabs, index(tabs).widgets.get('tabs')[0], 'QWidget').error);
+
+    const stack = [
+        '<ui><widget class="QWidget" name="form">',
+        ' <widget class="QStackedWidget" name="stack">',
+        '  <property name="currentIndex"><number>0</number></property>',
+        '  <widget class="QWidget" name="page">',
+        '   <attribute name="title">',
+        '    <string>Only</string>',
+        '   </attribute>',
+        '   <widget class="QPushButton" name="ok"/>',
+        '  </widget>',
+        ' </widget>',
+        '</widget></ui>',
+    ].join('\n');
+    const plainHost = uiXml.morphWidget(stack, index(stack).widgets.get('stack')[0], 'QWidget');
+    ok('a single page is lifted into the container',
+        !!plainHost.text && !index(plainHost.text).widgets.has('page')
+        && index(plainHost.text).widgets.get('ok')[0].parent.attrs.name === 'stack');
+    ok('the lifted child keeps the container indentation',
+        plainHost.text.includes('\n  <widget class="QPushButton" name="ok"/>'));
+    const orderedStack = stack.replace('</widget></ui>',
+        '</widget><tabstops><tabstop>page</tabstop><tabstop>ok</tabstop></tabstops></ui>');
+    const orderedPlain = uiXml.morphWidget(orderedStack, index(orderedStack).widgets.get('stack')[0], 'QWidget').text;
+    ok('lifting a page drops only its own entry from the form tab order',
+        !!orderedPlain && orderedPlain.includes('<tabstops><tabstop>ok</tabstop></tabstops>'));
+    ok('a referenced page is not removed', !!uiXml.morphWidget(
+        stack.replace('</widget></ui>', '</widget><connections><connection><sender>page</sender>'
+            + '<signal>destroyed()</signal><receiver>form</receiver><slot>close()</slot></connection>'
+            + '</connections></ui>'), index(stack).widgets.get('stack')[0], 'QWidget').error);
+
+    const frame = [
+        '<ui><widget class="QWidget" name="form">',
+        ' <widget class="QFrame" name="box">',
+        '  <property name="frameShape"><enum>QFrame::Box</enum></property>',
+        '  <widget class="QLabel" name="label"/>',
+        ' </widget>',
+        '</widget></ui>',
+    ].join('\n');
+    const wrapped = uiXml.morphWidget(frame, index(frame).widgets.get('box')[0], 'QTabWidget');
+    ok('a plain container is wrapped into one tab page',
+        !!wrapped.text && index(wrapped.text).widgets.has('tab')
+        && index(wrapped.text).widgets.get('label')[0].parent.attrs.name === 'tab');
+    ok('the frame shape goes, the page gets a title',
+        !wrapped.text.includes('frameShape') && wrapped.text.includes('<attribute name="title">')
+        && wrapped.text.includes('<string>Tab 1</string>'));
+
+    // ------------------------------------------------------------ morph: guards
+    ok('the root widget cannot be morphed',
+        !!uiXml.morphWidget(buttons, index(buttons).widgets.get('Form')[0], 'QFrame').error);
+    ok('a class name with markup is rejected',
+        !!uiXml.morphWidget(buttons, index(buttons).widgets.get('ok')[0], 'QToolButton" x="1').error
+        && !!uiXml.morphWidget(buttons, index(buttons).widgets.get('ok')[0], 'QTool<Button').error
+        && !!uiXml.morphWidget(buttons, index(buttons).widgets.get('ok')[0], '').error);
+    ok('a class outside the morph group is rejected',
+        !!uiXml.morphWidget(buttons, index(buttons).widgets.get('ok')[0], 'QLabel').error);
+    eq('morphing into the current class changes nothing',
+        uiXml.morphWidget(buttons, index(buttons).widgets.get('ok')[0], 'QPushButton').text, buttons);
+
+    // ------------------------------------------------------------------ promote
+    const promoteSource = [
+        '<ui><widget class="QWidget" name="form">',
+        ' <widget class="QPushButton" name="ok"/>',
+        ' <widget class="QPushButton" name="cancel"/>',
+        ' <widget class="QLineEdit" name="entry"/>',
+        '</widget></ui>',
+    ].join('\n');
+    const selection = (text, names) => names.map((name) => index(text).widgets.get(name)[0]);
+    const definition = { cls: 'MyButton', base: 'QPushButton', header: 'mybutton.h', global: false };
+    eq('a form without promotions has none', uiXml.widgetPromotions(uiXml.parseXml(promoteSource)), []);
+    const promoted = uiXml.promoteWidgets(promoteSource, selection(promoteSource, ['ok', 'cancel']), definition);
+    ok('the whole same-class selection is promoted',
+        !!promoted.text && index(promoted.text).widgets.get('ok')[0].cls === 'MyButton'
+        && index(promoted.text).widgets.get('cancel')[0].cls === 'MyButton');
+    ok('the promoted widget keeps its object name',
+        promoted.text.includes('<widget class="MyButton" name="ok"/>'));
+    eq('the custom widget is registered once', index(promoted.text).customWidgets.MyButton, 'QPushButton');
+    eq('the promotion is listed for the menu', uiXml.widgetPromotions(uiXml.parseXml(promoted.text)),
+        [{ cls: 'MyButton', base: 'QPushButton', header: 'mybutton.h', global: false }]);
+    eq('promoting again does not insert a second definition',
+        uiXml.promoteWidgets(promoted.text, selection(promoted.text, ['ok', 'cancel']), definition).text,
+        promoted.text);
+    ok('a conflicting definition is rejected', !!uiXml.promoteWidgets(promoted.text,
+        selection(promoted.text, ['ok']),
+        { cls: 'MyButton', base: 'QPushButton', header: 'other.h', global: false }).error);
+    ok('a base class that does not match the selection is rejected', !!uiXml.promoteWidgets(
+        promoteSource, selection(promoteSource, ['ok']),
+        { cls: 'MyButton', base: 'QWidget', header: 'mybutton.h', global: false }).error);
+    ok('a mixed selection is rejected', !!uiXml.promoteWidgets(promoteSource,
+        selection(promoteSource, ['ok', 'entry']), definition).error);
+    ok('markup in the definition is rejected',
+        !!uiXml.promoteWidgets(promoteSource, selection(promoteSource, ['ok']),
+            { cls: 'My<Button', base: 'QPushButton', header: 'mybutton.h', global: false }).error
+        && !!uiXml.promoteWidgets(promoteSource, selection(promoteSource, ['ok']),
+            { cls: 'MyButton', base: 'QPushButton', header: 'a&b.h', global: false }).error);
+    const namespaced = uiXml.promoteWidgets(promoteSource, selection(promoteSource, ['ok']),
+        { cls: 'acme::Button', base: 'QPushButton', header: 'button.h', global: true });
+    ok('a namespaced class name is accepted', !!namespaced.text);
+    ok('a global include is marked in the header element',
+        namespaced.text.includes('<header location="global">button.h</header>'));
+    ok('the root widget cannot be promoted', !!uiXml.promoteWidgets(promoteSource,
+        selection(promoteSource, ['form']), definition).error);
+    eq('an incomplete custom widget is ignored', uiXml.widgetPromotions(uiXml.parseXml(
+        '<ui><customwidgets><customwidget><class>A</class></customwidget>'
+        + '<customwidget><class>B</class><extends>QWidget</extends><header> B.h </header></customwidget>'
+        + '</customwidgets></ui>')), [{ cls: 'B', base: 'QWidget', header: 'B.h', global: false }]);
+
+    // ------------------------------------------------------------------- demote
+    const demoted = uiXml.demoteWidgets(promoted.text, selection(promoted.text, ['ok', 'cancel']));
+    ok('demote restores the base class',
+        !!demoted.text && index(demoted.text).widgets.get('ok')[0].cls === 'QPushButton'
+        && index(demoted.text).widgets.get('cancel')[0].cls === 'QPushButton');
+    eq('the registered definition stays for reuse',
+        index(demoted.text).customWidgets.MyButton, 'QPushButton');
+    ok('demoting a widget that is not promoted is rejected',
+        !!uiXml.demoteWidgets(promoteSource, selection(promoteSource, ['ok'])).error);
+    ok('the root widget cannot be demoted',
+        !!uiXml.demoteWidgets(promoted.text, selection(promoted.text, ['form'])).error);
+}
+
 console.log('');
 if (failures) {
     console.log(`x ${failures} failed`);

@@ -2100,6 +2100,54 @@ async function main() {
     }
 
     {
+        // Qt Designer's widget task menu: "Change into" and "Promote to" (and "Go to base class")
+        const fixture = path.join(storageDir, 'morph-promote.ui');
+        fs.writeFileSync(fixture, '<?xml version="1.0" encoding="UTF-8"?>\n<ui version="4.0"><class>MorphForm</class>'
+            + '<widget class="QWidget" name="MorphForm"><property name="geometry"><rect><x>0</x><y>0</y>'
+            + '<width>300</width><height>200</height></rect></property>'
+            + '<widget class="QPushButton" name="ok"><property name="geometry"><rect><x>10</x><y>10</y>'
+            + '<width>80</width><height>30</height></rect></property>'
+            + '<property name="text"><string>OK</string></property></widget>'
+            + '</widget><customwidgets><customwidget><class>MyButton</class><extends>QPushButton</extends>'
+            + '<header>mybutton.h</header></customwidget></customwidgets></ui>\n');
+        const panel = await openUi(fixture);
+        const clsOf = (name) => uiXml.indexUi(uiXml.parseXml(docTexts.get(fixture) ?? '')).widgets.get(name)?.[0]?.cls;
+        const settle = async () => { await new Promise((r) => setTimeout(r, 450)); await panel._receive({ type: 'refresh' }); };
+        const openMenu = async () => {
+            const path = panel._msgs.findLast((m) => m.type === 'render')?.payload.widgets.find((w) => w.name === 'ok')?.path;
+            await panel._receive({ type: 'contextMenu', path, paths: [path] });
+            return panel._msgs.findLast((m) => m.type === 'menu')?.items ?? [];
+        };
+        const act = async (id) => {
+            const path = panel._msgs.findLast((m) => m.type === 'render')?.payload.widgets.find((w) => w.name === 'ok')?.path;
+            await panel._receive({ type: 'menuAction', id, path, paths: [path] });
+            await settle();
+        };
+        let items = await openMenu();
+        const morph = items.find((item) => item.id === 'morphMenu');
+        const promote = items.find((item) => item.id === 'promoteMenu');
+        check('the widget menu offers Change into and Promote to', !!morph && !!promote,
+            JSON.stringify(items.map((item) => item.id)));
+        check('Change into lists Qt classes for a button',
+            !!morph?.items?.some((item) => item.id === 'morph:QToolButton'));
+        check('Promote to lists the custom widget of the form and the dialog entry',
+            !!promote?.items?.some((item) => item.id === 'promote:MyButton')
+            && !!promote.items.some((item) => item.id === 'promoteCustom'));
+        await act('promote:MyButton');
+        check('Promote to rewrites the class and keeps the object name', clsOf('ok') === 'MyButton');
+        items = await openMenu();
+        check('a promoted widget offers Go to base class instead of the submenus',
+            items.some((item) => item.id === 'demote')
+            && !items.some((item) => item.id === 'morphMenu'));
+        await act('demote');
+        check('Go to base class restores the Qt class', clsOf('ok') === 'QPushButton');
+        await openMenu();
+        await act('morph:QToolButton');
+        check('Change into rewrites the class and keeps the object name', clsOf('ok') === 'QToolButton');
+        panel.dispose();
+    }
+
+    {
         // The pointer picks the paste container: pasting over another widget must not fall back
         // to the selected widget's container (which put the copy at that container's origin).
         const fixture = path.join(storageDir, 'paste-pointer.ui');
