@@ -392,6 +392,12 @@ export function iconValues(prop?: UiProp): Record<IconField, string> {
     return Object.fromEntries(Object.keys(ICON_FIELDS).filter(isIconField).map((f) => [f, iconFieldValue(node, f)])) as Record<IconField, string>;
 }
 
+/** rcc resolves the alias within the prefix, even for source paths starting with ../. */
+export function qrcResourcePath(prefix: string, alias: string): string {
+    const clean = (value: string) => posix.normalize('/' + value.replace(/\\/g, '/'));
+    return ':' + posix.join(clean(prefix), clean(alias));
+}
+
 export function qrcEntries(source: string): { file: string; resource: string }[] {
     const root = parseXml(source);
     if (root?.tag !== 'RCC') { return []; }
@@ -400,8 +406,7 @@ export function qrcEntries(source: string): { file: string; resource: string }[]
             const file = entry.text.trim();
             if (entry.tag !== 'file' || !file) { return []; }
             const alias = entry.attrs.alias ?? file;
-            const resource = posix.normalize(('/' + (group.attrs.prefix ?? '') + '/' + alias).replace(/\\/g, '/'));
-            return [{ file, resource: ':' + resource }];
+            return [{ file, resource: qrcResourcePath(group.attrs.prefix ?? '', alias) }];
         }));
 }
 
@@ -441,6 +446,13 @@ export function includeUiResource(source: string, root: XmlNode, location: strin
     if (close < node.openEnd) { return source; }
     const entry = resources ? ` ${include}` : ` <resources>\n  ${indent}${include}\n ${indent}</resources>`;
     return source.slice(0, close) + entry + '\n' + indent + source.slice(close);
+}
+
+/** Remove matching includes without touching other resources or the resource file itself. */
+export function removeUiResources(source: string, root: XmlNode, matches: (file: string) => boolean): string {
+    const entries = root.children.filter((node) => node.tag === 'resources').flatMap((node) => node.children);
+    return rewriteRanges(source, entries.filter((entry) => entry.tag === 'include'
+        && entry.attrs.location && matches(entry.attrs.location)).map((entry) => lineRange(source, entry)));
 }
 
 const SUPPORTED_KINDS = new Set([

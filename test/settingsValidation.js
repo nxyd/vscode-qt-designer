@@ -395,9 +395,11 @@ try {
     }
     // every literal message of the other modules is translated too (a missing key shows the raw
     // English text in a Chinese UI; the morph/promote errors once fell through this way)
-    for (const file of ['panel.ts', 'uiXml.ts', 'designerActions.ts', 'toolchain.ts']) {
+    for (const file of ['panel.ts', 'uiXml.ts', 'designerActions.ts', 'toolchain.ts', 'qrcXml.ts', 'resourceEditor.ts']) {
         const text = fs.readFileSync(path.join(root, 'src', file), 'utf8');
-        for (const match of text.matchAll(/(?:l10n\.t|localize)\(\s*'((?:[^'\\]|\\.)*)'/g)) {
+        const calls = file === 'resourceEditor.ts' ? /\bt\(\s*'((?:[^'\\]|\\.)*)'/g
+            : /(?:l10n\.t|localize)\(\s*'((?:[^'\\]|\\.)*)'/g;
+        for (const match of text.matchAll(calls)) {
             const message = match[1].replace(/\\(['"\\])/g, '$1');
             assert.ok(en[message] !== undefined, `missing English translation in ${file}: ${message}`);
             assert.ok(zh[message] !== undefined, `missing Chinese translation in ${file}: ${message}`);

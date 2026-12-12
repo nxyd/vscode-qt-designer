@@ -87,6 +87,9 @@ export function activate(context: vscode.ExtensionContext): void {
             await vscode.commands.executeCommand('vscode.openWith', uri, 'default');
         }),
         vscode.commands.registerCommand('qtui.refresh', () => manager?.refreshActive()),
+        vscode.commands.registerCommand('qtui.openResources', (uri?: vscode.Uri) =>
+            manager?.openResources(uri ?? (/\.qrc$/i.test(vscode.window.activeTextEditor?.document.uri.fsPath ?? '')
+                ? vscode.window.activeTextEditor?.document.uri : undefined))),
         vscode.commands.registerCommand('qtui.selectAll', () => manager?.selectAllActive()),
         vscode.commands.registerCommand('qtui.undo', () => manager?.undoActive()),
         vscode.commands.registerCommand('qtui.redo', () => manager?.redoActive()),

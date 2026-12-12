@@ -3955,6 +3955,9 @@
             setSheetWarningsOpen(!state.sheetWarningsOpen);
         });
     }
+    document.getElementById('openResources')?.addEventListener('click', () => {
+        vscode.postMessage({ type: 'openResources' });
+    });
     if (el.previewStyle) {
         el.previewStyle.addEventListener('change', () => {
             vscode.postMessage({ type: 'setPreviewStyle', style: el.previewStyle.value });

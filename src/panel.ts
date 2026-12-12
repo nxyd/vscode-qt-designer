@@ -33,6 +33,9 @@ import {
 import { isStructuredEditorKind, applyStructuredFieldEdit, applyStructuredValueEdit } from './structuredEditors';
 import { configuredShowGrid, looksLikeStyleSheetPath } from './styleSheetSettings';
 import { applyFontField } from './textFontEditors';
+import { configuredResourceFiles, confirmResourceChange, resourceFileKey, showResourceEditor } from './resourceEditor';
+import { removeUiResources } from './uiXml';
+import { findResourceReferences } from './qrcXml';
 import { configuredQmakePath, qmakeFallbackNote } from './toolchain';
 type PageAction = 'appendPage' | 'insertPageBefore' | 'insertPageAfter' | 'deletePage'
     | 'movePageEarlier' | 'movePageLater';
@@ -900,7 +903,61 @@ export class PreviewManager implements vscode.Disposable {
         return editor ? this.sessions.get(editor.document.uri.toString()) : undefined;
     }
 
+    async openResources(target?: vscode.Uri): Promise<void> {
+        if (target && /\.qrc$/i.test(target.fsPath)) { await showResourceEditor(undefined, target); return; }
+        await this.openSessionResources(this.activeSession());
+    }
+
+    private async openSessionResources(session?: Session): Promise<void> {
+        if (!session || session.disposed) { await showResourceEditor(); return; }
+        const directory = path.dirname(session.docUri.fsPath);
+        await showResourceEditor({
+            uri: session.docUri,
+            linked: async () => (await this.freshIndex(session)).index.qrcIncludes.map((file) => path.resolve(directory, file)),
+            setLinked: async (file, linked, paths) => {
+                // Do not block other designer operations while the confirmation is open.
+                const snapshot = await this.freshIndex(session);
+                if (!linked && findResourceReferences(snapshot.text, paths).length
+                    && !await confirmResourceChange(paths, { uri: session.docUri })) { return; }
+                await this.enqueue(session, async () => {
+                    const { text, index } = await this.freshIndex(session);
+                    if (text !== snapshot.text) {
+                        void vscode.window.showWarningMessage(vscode.l10n.t('The form changed. Open the context menu again.'));
+                        return;
+                    }
+                    const root = parseXml(text, true);
+                    if (root?.tag !== 'ui') { return; }
+                    const matches = (entry: string) => resourceFileKey(path.resolve(directory, entry)) === resourceFileKey(file);
+                    if (linked && index.qrcIncludes.some(matches)) { return; }
+                    const next = linked ? includeUiResource(text, root, relativeAssetPath(directory, file))
+                        : removeUiResources(text, root, matches);
+                    if (next !== text) {
+                        await this.applyText(session, next, true, undefined,
+                            { baseText: text, allowTextResize: true });
+                    }
+                });
+            },
+        });
+    }
+
     private onSaved(doc: vscode.TextDocument): void {
+        if (/\.qrc$/i.test(doc.uri.fsPath)) {
+            const changed = resourceFileKey(doc.uri.fsPath);
+            for (const session of this.sessions.values()) {
+                const directory = path.dirname(session.docUri.fsPath);
+                const includes = new Set([...session.index.qrcIncludes, ...(session.parsed?.index.qrcIncludes ?? [])]);
+                const files = [...Array.from(includes, (file) => path.resolve(directory, file)),
+                    ...configuredResourceFiles(session.docUri)];
+                const owner = vscode.workspace.getWorkspaceFolder?.(session.docUri)?.uri;
+                const resourceOwner = vscode.workspace.getWorkspaceFolder?.(doc.uri)?.uri;
+                const discover = owner && resourceOwner?.toString() === owner.toString()
+                    && vscode.workspace.getConfiguration('qtDesigner', owner).get<boolean>('autoDiscoverStyleResources', false);
+                if (discover || files.some((file) => resourceFileKey(file) === changed)) {
+                    void this.render(session, true, true);
+                }
+            }
+            return;
+        }
         const s = this.sessions.get(doc.uri.toString());
         if (!s) { return; }
         if (s.draftSpacers.length) {
@@ -1740,7 +1797,7 @@ export class PreviewManager implements vscode.Disposable {
                 let url = '';
                 try {
                     const { index } = await this.freshIndex(session);
-                    const picked = await pickResource(session.docUri, index.qrcIncludes);
+                    const picked = await pickResource(session.docUri, index.qrcIncludes, () => this.openSessionResources(session));
                     if (picked?.qrc && session.styleDraft === draft) {
                         url = picked.image;
                         draft.bundles.set(url, picked.qrc);
@@ -2005,6 +2062,9 @@ export class PreviewManager implements vscode.Disposable {
                 this.post(session, { type: 'gridSize', gridSize: size });
                 break;
             }
+            case 'openResources':
+                await this.openSessionResources(session);
+                break;
             case 'refresh':
                 // Explicit refresh also picks up edits to assets referenced by QRC files.
                 await this.render(session, true, true);
@@ -2628,7 +2688,7 @@ export class PreviewManager implements vscode.Disposable {
         if (!isIconField(field) || (kind !== 'iconset' && msg.field !== undefined)
             || (field === 'theme' && typeof msg.value !== 'string')) { return; }
         const picked = typeof msg.value === 'string' ? { image: msg.value.trim(), qrc: undefined }
-            : await pickImage(session.docUri, index.qrcIncludes);
+            : await pickImage(session.docUri, index.qrcIncludes, () => this.openSessionResources(session));
         if (!picked || session.disposed) { return; }
         await this.enqueue(session, async () => {
             const current = await this.freshIndex(session);
@@ -4421,6 +4481,7 @@ ${INSPECTOR_WEBVIEW.styles.map(f => `<link rel="stylesheet" href="${media(f)}">`
       <select id="previewStyle" aria-label="${vscode.l10n.t('Qt preview style')}" disabled><option value="">${vscode.l10n.t('System default')}</option></select>
     </label>
     <button id="paletteToggle" aria-controls="palette" aria-expanded="true">${vscode.l10n.t('Widget box')}</button>
+    <button id="openResources">${vscode.l10n.t('Resource Editor…')}</button>
     <button id="undo" aria-label="${vscode.l10n.t('Undo')}" title="${vscode.l10n.t('Undo (Ctrl+Z)')}">↶</button>
     <button id="redo" aria-label="${vscode.l10n.t('Redo')}" title="${vscode.l10n.t('Redo (Ctrl+Shift+Z)')}">↷</button>
     <button id="zoomOut" aria-label="${vscode.l10n.t('Zoom out')}" title="${vscode.l10n.t('Zoom out')}">−</button>

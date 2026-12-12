@@ -79,6 +79,9 @@ console.log('Image picker resource and state write-back');
     eq('resource alias and prefix resolve to the Qt URL', uiXml.qrcEntries(
         '<RCC><qresource prefix="/app"><file alias="a&amp;b.svg">images/logo.svg</file></qresource></RCC>'),
         [{ file: 'images/logo.svg', resource: ':/app/a&b.svg' }]);
+    eq('a parent-directory source stays inside its Qt prefix', uiXml.qrcEntries(
+        '<RCC><qresource prefix="/app"><file>../assets/logo.svg</file></qresource></RCC>'),
+        [{ file: '../assets/logo.svg', resource: ':/app/assets/logo.svg' }]);
     const src = '<property name="icon"><iconset theme="edit-copy">old.png</iconset></property>';
     eq('choosing a disabled image preserves the old normal image and theme',
         uiXml.imagePropertyValue(src, { node: uiXml.parseXml(src) }, 'iconset', ':/app/a&b.svg', 'disabledoff'),
@@ -89,6 +92,10 @@ console.log('Image picker resource and state write-back');
         eq('resource include survives reloading: ' + resources, index(result).qrcIncludes,
             resources.includes('old.qrc') ? ['old.qrc', 'a&b.qrc'] : ['a&b.qrc']);
     }
+    const linked = '<ui><resources><!-- keep --><include location="drop.qrc"/><include location="keep.qrc"/></resources></ui>';
+    const unlinked = uiXml.removeUiResources(linked, uiXml.parseXml(linked), (file) => file === 'drop.qrc');
+    eq('unlink removes only the matching include and preserves its comment', unlinked,
+        linked.replace('<include location="drop.qrc"/>', ''));
 }
 
 console.log('Repeated writes to the same place must not change the file length');

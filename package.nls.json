@@ -8,6 +8,7 @@
   "command.openDesigner": "Qt Designer: Open Designer",
   "command.openText": "Qt Designer: Open in Text Editor",
   "command.refresh": "Refresh",
+  "command.openResources": "Qt Designer: Resource Editor…",
   "command.undo": "Undo",
   "command.redo": "Redo",
   "command.selectAll": "Select All Widgets",

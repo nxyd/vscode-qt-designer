@@ -8,6 +8,7 @@
   "command.openDesigner": "Qt Designer: 打开设计器",
   "command.openText": "Qt Designer: 在文本编辑器中打开",
   "command.refresh": "刷新",
+  "command.openResources": "Qt Designer: 资源编辑器…",
   "command.undo": "撤销",
   "command.redo": "重做",
   "command.selectAll": "全选控件",

@@ -5,6 +5,10 @@ import { qrcEntries } from './uiXml';
 
 const imageExtensions = ['png', 'svg', 'svgz', 'jpg', 'jpeg', 'ico', 'bmp', 'gif', 'webp', 'xpm', 'pbm', 'pgm', 'ppm', 'tif', 'tiff'];
 
+export function isResourceImage(file: string): boolean {
+    return imageExtensions.includes(path.extname(file).slice(1).toLowerCase());
+}
+
 export type ImageChoice = { image: string; qrc?: string };
 
 export function relativeAssetPath(directory: string, file: string): string {
@@ -16,7 +20,7 @@ type ResourceItem = vscode.QuickPickItem & { choice: ImageChoice };
 async function resourceItems(directory: string, manifest: string): Promise<ResourceItem[]> {
     const source = await fs.promises.readFile(manifest, 'utf8').catch(() => '');
     return qrcEntries(source)
-        .filter(({ file }) => imageExtensions.includes(path.extname(file).slice(1).toLowerCase()))
+        .filter(({ file }) => isResourceImage(file))
         .map(({ file, resource }) => ({
             label: resource,
             description: relativeAssetPath(directory, manifest),
@@ -26,14 +30,14 @@ async function resourceItems(directory: string, manifest: string): Promise<Resou
         }));
 }
 
-export async function pickResource(uri: vscode.Uri, includes: string[]): Promise<ImageChoice | undefined> {
+export async function pickResource(uri: vscode.Uri, includes: string[], manage?: () => Promise<void>): Promise<ImageChoice | undefined> {
     const directory = path.dirname(uri.fsPath);
     const folder = vscode.workspace.getWorkspaceFolder(uri);
     const linked = includes.map((include) => path.resolve(directory, include));
     const configured = folder ? (vscode.workspace.getConfiguration('qtDesigner', uri).get<string[]>('extraRcc') ?? [])
         .filter((file) => path.extname(file).toLowerCase() === '.qrc')
         .map((file) => path.resolve(folder.uri.fsPath, file)) : [];
-    type Option = vscode.QuickPickItem & { choice?: ImageChoice; action?: 'search' | 'browse' };
+    type Option = vscode.QuickPickItem & { choice?: ImageChoice; action?: 'search' | 'browse' | 'manage' };
     const seen = new Set<string>();
     const group = async (files: string[], label: string): Promise<Option[]> => {
         const manifests = files.filter((file) => {
@@ -56,6 +60,7 @@ export async function pickResource(uri: vscode.Uri, includes: string[]): Promise
     ];
     if (folder) { options.push({ label: vscode.l10n.t('Search other workspace resources…'), action: 'search' }); }
     options.push({ label: vscode.l10n.t('Browse for a resource file…'), action: 'browse' });
+    if (manage) { options.push({ label: vscode.l10n.t('Resource Editor…'), action: 'manage' }); }
     const picked = await vscode.window.showQuickPick(options, {
         title: vscode.l10n.t('Choose Resource'),
         matchOnDescription: true,
@@ -63,6 +68,7 @@ export async function pickResource(uri: vscode.Uri, includes: string[]): Promise
     });
     if (!picked) { return undefined; }
     if (picked.choice) { return picked.choice; }
+    if (picked.action === 'manage') { await manage?.(); return; }
     if (picked.action === 'search' && folder) {
         const discovered = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.qrc'));
         const label = vscode.l10n.t('Other workspace resources');
@@ -90,7 +96,7 @@ export async function pickResource(uri: vscode.Uri, includes: string[]): Promise
     return entry?.choice;
 }
 
-export async function pickImage(uri: vscode.Uri, includes: string[]): Promise<ImageChoice | undefined> {
+export async function pickImage(uri: vscode.Uri, includes: string[], manage?: () => Promise<void>): Promise<ImageChoice | undefined> {
     const directory = path.dirname(uri.fsPath);
     const sources = [
         { label: vscode.l10n.t('Choose Resource…'), source: 'resource' },
@@ -98,7 +104,7 @@ export async function pickImage(uri: vscode.Uri, includes: string[]): Promise<Im
     ] as const;
     const picked = await vscode.window.showQuickPick(sources, { title: vscode.l10n.t('Choose Image') });
     if (picked?.source === 'resource') {
-        return pickResource(uri, includes);
+        return pickResource(uri, includes, manage);
     }
     if (picked?.source !== 'file') { return undefined; }
     const [file] = await vscode.window.showOpenDialog({

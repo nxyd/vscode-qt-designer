@@ -2195,6 +2195,117 @@ async function main() {
         panel.dispose();
     }
 
+    // ------------------------------- resource editor: create, attach, edit, detach and refresh
+    {
+        const dir = fs.mkdtempSync(path.join(storageDir, 'qrc-edit-'));
+        const file = path.join(dir, 'resources.qrc');
+        const image = path.join(dir, 'logo.png');
+        const plainFile = path.join(dir, 'readme.txt');
+        const uiFile = path.join(dir, 'form.ui');
+        const otherFile = path.join(dir, 'other.ui');
+        const source = '<ui version="4.0"><class>ResourceForm</class><widget class="QLabel" name="ResourceForm">'
+            + '<property name="geometry"><rect><x>0</x><y>0</y><width>120</width><height>80</height></rect></property>'
+            + '<property name="pixmap"><pixmap>:/logo.png</pixmap></property></widget></ui>';
+        fs.writeFileSync(uiFile, source);
+        fs.writeFileSync(otherFile, uiXml.includeUiResource(source, uiXml.parseXml(source), 'resources.qrc'));
+        fs.copyFileSync(path.join(__dirname, '..', 'media', 'icon.png'), image);
+        fs.writeFileSync(plainFile, 'not an image');
+        const panel = await openUi(uiFile);
+        const window = vscodeStub.window;
+        const workspace = vscodeStub.workspace;
+        const originalWindow = { ...window };
+        const originalOpen = workspace.openTextDocument;
+        const qrc = makeUri(file);
+        let liveDoc;
+        workspace.openTextDocument = async (uri) => {
+            if (uri.fsPath !== file) { return originalOpen(uri); }
+            if (!fs.existsSync(file)) { throw new Error('resource file missing'); }
+            return liveDoc ??= {
+                uri, get isDirty() { return dirtyFiles.has(file); }, get version() { return 1 + revisions; },
+                getText: () => makeDoc(uri).getText(), positionAt: (offset) => makeDoc(uri).positionAt(offset),
+                save: async () => {
+                    fs.writeFileSync(file, docTexts.get(file)); dirtyFiles.delete(file);
+                    for (const cb of saveListeners) { cb(liveDoc); }
+                    return true;
+                },
+            };
+        };
+        let revisions = 0;
+        const revision = (event) => { if (event.document.uri.fsPath === file) { revisions++; } };
+        changeListeners.push(revision);
+        workspace.textDocuments = [makeDoc(makeUri(uiFile)), makeDoc(makeUri(otherFile))];
+        const warnings = [];
+        let confirm = false;
+        window.showWarningMessage = async (message, options, action) => {
+            warnings.push([message, options?.detail]); return confirm ? action : undefined;
+        };
+        window.showSaveDialog = async () => qrc;
+        window.showOpenDialog = async (options) => options.canSelectMany ? [makeUri(image), makeUri(plainFile)] : [qrc];
+        const resourceLists = new Map();
+        const run = async (...labels) => {
+            window.showQuickPick = async (items, opts) => {
+                if (items.some((item) => item.label === ':/logo.png')) { resourceLists.set(opts.title, items); }
+                if (!labels.length) { return undefined; }
+                const label = labels.shift();
+                const selected = items.find((item) => item.label === label);
+                if (!selected) { throw new Error('Missing resource action: ' + label); }
+                return opts.canPickMany ? [selected] : selected;
+            };
+            await panel._receive({ type: 'openResources' });
+        };
+        let other;
+        const frameCount = (p) => p._msgs.filter((m) => m.type === 'render').length;
+        const lastFrame = (p) => p._msgs.findLast((m) => m.type === 'render')?.payload;
+        try {
+            await run('New Resource Collection…', 'Add Form Reference');
+            const manifest = () => fs.readFileSync(file, 'utf8');
+            check('the resource editor creates Qt XML and links it to the form', fs.existsSync(file)
+                && manifest().startsWith('<!DOCTYPE RCC>') && docTexts.get(uiFile)?.includes('location="resources.qrc"'));
+            other = await openUi(otherFile);
+            await panel._receive({ type: 'refresh' });
+            const before = [panel, other].map(lastFrame);
+            const counts = [panel, other].map(frameCount);
+            await run('resources.qrc', '/', 'Add Files…');
+            for (let i = 0; i < 240 && [panel, other].some((p, at) => frameCount(p) <= counts[at]
+                || lastFrame(p)?.png === before[at]?.png); i++) {
+                await new Promise((r) => setTimeout(r, 25));
+            }
+            check('adding a file saves the QRC and updates both linked Qt previews', manifest().includes('<file>logo.png</file>')
+                && [panel, other].every((p, at) => frameCount(p) > counts[at]
+                    && !!lastFrame(p)?.png && lastFrame(p).png !== before[at]?.png));
+            const populated = manifest();
+            await run('New Resource Collection…');
+            check('creating a QRC cannot overwrite an existing collection', manifest() === populated);
+            await run('resources.qrc', '/', 'Edit File Alias…');
+            await run('resources.qrc', '/', 'Copy Resource Path…');
+            await run('resources.qrc', '/', 'Remove Files…', ':/logo.png');
+            check('all resource file lists show images from their original file paths but skip non-images',
+                ['Choose a File to Edit', 'Copy Resource Path', 'Remove Resource Entries'].every((title) => {
+                    const rows = resourceLists.get(title);
+                    return rows?.find((row) => row.label === ':/logo.png')?.iconPath?.fsPath === image
+                        && rows.some((row) => row.label === ':/readme.txt' && !row.iconPath);
+                }));
+            check('canceling removal lists open references and preserves the QRC', manifest() === populated
+                && warnings.some(([, detail]) => detail?.includes('form.ui') && detail.includes(':/logo.png')));
+            confirm = true;
+            await run('resources.qrc', 'Remove Form Reference…');
+            check('unlinking only changes the current UI, not the collection or other UI', manifest() === populated
+                && !docTexts.get(uiFile)?.includes('location="resources.qrc"') && fs.readFileSync(otherFile, 'utf8').includes('resources.qrc'));
+            await run('Open Resource Collection…', '/', 'Remove Files…', ':/logo.png');
+            check('confirming removal deletes the entry but not the file on disk',
+                !manifest().includes('<file>logo.png</file>') && manifest().includes('<file>readme.txt</file>') && fs.existsSync(image));
+        } finally {
+            Object.assign(window, originalWindow);
+            delete window.showSaveDialog;
+            delete window.showOpenDialog;
+            workspace.openTextDocument = originalOpen;
+            delete workspace.textDocuments;
+            changeListeners.splice(changeListeners.indexOf(revision), 1);
+            other?.dispose();
+            panel.dispose();
+        }
+    }
+
     // ------------------------ deleting a big widget (a whole QTabWidget) must not hit the size guard
     // a 5-page QTabWidget is most of the file, deleting it legitimately shrinks the file a lot;
     // the old "abort when the delta exceeds 50%" guard blocked that normal delete.
