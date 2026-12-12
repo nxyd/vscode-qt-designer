@@ -15,6 +15,8 @@ const {
     settingIssueText,
     styleSheetTextIssues,
     styleSheetIssues,
+    looksLikeStyleSheetPath,
+    configuredShowGrid,
     qmakePathIssues,
     extraRccEntryIssues,
     fontSpecIssues,
@@ -213,6 +215,32 @@ try {
         '/* themes/dark.qss */', '/* themes/missing.qss */', '/* a */ /* themes/missing.qss */',
         '/* QCheckBox { color: red; } */']) {
         assert.deepEqual(styleSheetIssues(text, dir), [], 'sheet text, not a file: ' + text);
+    }
+
+    // The one predicate the preview (lookConfig in panel.ts) and this module share: a value with a
+    // separator or an extension is a file in both places, a declaration or a sheet is text in both.
+    for (const value of ['themes/dark', 'dark.txt', 'themes\\dark', 'C:\\themes\\dark.qss',
+        path.join(dir, 'themes', 'dark.qss')]) {
+        assert.equal(looksLikeStyleSheetPath(value), true, 'a path, in both places: ' + value);
+    }
+    for (const value of ['', '   ', 'red', 'color: red', 'QCheckBox { color: red; }', 'QLabel{}',
+        'url(themes/dark.qss)', '/* themes/dark.qss */']) {
+        assert.equal(looksLikeStyleSheetPath(value), false, 'sheet text, not a path: ' + value);
+    }
+    // ...and the file check reaches the same verdict for the two values the review compared
+    assert.deepEqual(codes(styleSheetIssues('themes/dark', dir)), ['missingPath'],
+        'a value with a separator is a path here too');
+    assert.deepEqual(codes(styleSheetIssues('dark.txt', dir)), ['missingPath'],
+        'a name with any extension is a path here too');
+
+    // qtDesigner.showGrid out of a hand-typed settings.json: only the four spellings of "off" are
+    // off, everything else (a missing key, null, a typo) keeps the grid on like the schema default.
+    const gridCfg = (value) => ({ get: (key, fallback) => (value === undefined ? fallback : value) });
+    for (const on of [undefined, null, true, 'true', 'yes', 1, {}]) {
+        assert.equal(configuredShowGrid(gridCfg(on)), true, 'not "off": ' + String(on));
+    }
+    for (const off of [false, 'false', 0, '0']) {
+        assert.equal(configuredShowGrid(gridCfg(off)), false, '"off": ' + String(off));
     }
 
     // ---------------------------------------------------------------- the whole document

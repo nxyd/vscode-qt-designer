@@ -31,6 +31,7 @@ import {
 } from './inspectorEditors';
 
 import { isStructuredEditorKind, applyStructuredFieldEdit, applyStructuredValueEdit } from './structuredEditors';
+import { configuredShowGrid, looksLikeStyleSheetPath } from './styleSheetSettings';
 import { applyFontField } from './textFontEditors';
 import { configuredQmakePath, qmakeFallbackNote } from './toolchain';
 type PageAction = 'appendPage' | 'insertPageBefore' | 'insertPageAfter' | 'deletePage'
@@ -789,7 +790,9 @@ export class PreviewManager implements vscode.Disposable {
                 vscode.Uri.joinPath(doc.uri, '..'),
             ],
         };
-        panel.webview.html = this.html(panel.webview);
+        // The document is the scope of the settings: a multi-root window can have another
+        // canvasColor / styleSheet per folder, and the first HTML must already use this one's.
+        panel.webview.html = this.html(panel.webview, doc.uri);
         const panelDisposables: vscode.Disposable[] = [];
         panel.webview.onDidReceiveMessage((msg) => this.onMessage(session, msg), null, panelDisposables);
         panel.onDidChangeViewState((e) => {
@@ -1025,7 +1028,7 @@ export class PreviewManager implements vscode.Disposable {
         }
         const cfg = vscode.workspace.getConfiguration('qtDesigner', session.docUri);
         // A pick in the panel toolbar outranks the setting for this panel: nothing to apply.
-        const showGrid = cfg.get<boolean>('showGrid', true);
+        const showGrid = configuredShowGrid(cfg);
         if (session.showGrid === undefined && affected('showGrid') && payload.showGrid !== showGrid) {
             payload.showGrid = showGrid;
             this.post(session, { type: 'gridVisibility', showGrid });
@@ -1057,9 +1060,11 @@ export class PreviewManager implements vscode.Disposable {
         // is skipped instead of warning about a file named after the comment.
         const styleRaw = cfg.get<unknown>('styleSheet', '');
         let qss = commentOnlyStyleSheet(styleRaw) ? '' : String(cfg.get<string>('styleSheet', '') ?? '').trim();
-        // A path (absolute, a Windows drive, or a name with an extension) is a file to load;
-        // anything else is the style sheet text itself and goes to the helper inline.
-        const isPath = !!qss && (path.isAbsolute(qss) || /^[a-zA-Z]:[\\/]/.test(qss) || /\.\w+$/.test(qss));
+        // A path is a file to load, anything else is the style sheet text itself and goes to the
+        // helper inline. One predicate for the preview and the settings.json diagnostics
+        // (looksLikeStyleSheetPath), so `themes/dark`, `dark.txt` and `color: red` are decided
+        // the same way in both places.
+        const isPath = !!qss && looksLikeStyleSheetPath(qss);
         if (qss && !isPath) {
             // the text itself is checked by the helper, which has the file either way
             qss = this.renderer.inlineStyleSheet(qss) ?? '';
@@ -1152,7 +1157,13 @@ export class PreviewManager implements vscode.Disposable {
                         fileName: path.basename(session.docUri.fsPath), className: '',
                         rootClass: '', width: 0, height: 0, style: '', elapsedMs: 0,
                         dirty: false, png: '', widgets: [], customWidgets: {}, warnings: [],
-                        error: vscode.l10n.t('The file is {0} MB, over the limit. Parsing and rendering stopped to keep the editor responsive. Restore it with "File: Revert File" or git.', (text.length / 1048576).toFixed(1)),
+                        // The error frame replaces the last good one in the webview: it has to
+                        // carry the canvas colour and the grid, or the first frame of a broken
+                        // form would show the defaults of the HTML instead of the settings.
+                        canvasColor: configuredCanvasColor(session.docUri),
+                        showGrid: session.showGrid
+                            ?? configuredShowGrid(vscode.workspace.getConfiguration('qtDesigner', session.docUri)),
+                        error: vscode.l10n.t('The file is {0} MB, over the limit. Parsing and rendering stopped to keep the editor responsive. Restore it with \"File: Revert File\" or git.', (text.length / 1048576).toFixed(1)),
                     } as RenderPayload,
                 });
                 return;
@@ -1302,7 +1313,7 @@ export class PreviewManager implements vscode.Disposable {
             const pasteSelection = this.resolvePasteSelection(session);
             const payload: RenderPayload = {
                 gridSize,
-                showGrid: session.showGrid ?? cfg.get<boolean>('showGrid', true),
+                showGrid: session.showGrid ?? configuredShowGrid(cfg),
                 // The canvas colour is pure CSS for the webview; it rides along so a reloaded
                 // webview and a saved change both land on the same custom property.
                 canvasColor: configuredCanvasColor(session.docUri),
@@ -1355,6 +1366,11 @@ export class PreviewManager implements vscode.Disposable {
             const errorPayload: RenderPayload = {
                 fileName: path.basename(session.docUri.fsPath), className: '', rootClass: '',
                 width: 0, height: 0, style: '', elapsedMs: 0, dirty: false, png: '',
+                // A failed frame is the only frame the webview may see: it must not fall back to
+                // the defaults of the HTML, so the colour and the grid ride along here too.
+                canvasColor: configuredCanvasColor(session.docUri),
+                showGrid: session.showGrid
+                    ?? configuredShowGrid(vscode.workspace.getConfiguration('qtDesigner', session.docUri)),
                 widgets: [], error: msg, customWidgets: {}, warnings: [],
             };
             session.output = undefined;
@@ -4293,7 +4309,7 @@ export class PreviewManager implements vscode.Disposable {
 
     // -------------------------------------------------------------- HTML
 
-    private html(webview: vscode.Webview): string {
+    private html(webview: vscode.Webview, scope?: vscode.Uri): string {
         const nonce = randomNonce();
 
         // Webview strings: the English key is the source, vscode.l10n injects the translation
@@ -4370,7 +4386,9 @@ export class PreviewManager implements vscode.Disposable {
         // attribute and out of a second CSS declaration; valid values pass through as they are.
         // Every later change arrives through the render payload (see canvasColor there), so the
         // webview never has to be reloaded for a saved colour.
-        const canvas = configuredCanvasColor();
+        // Same scope as the render payload below, so the first frame and the HTML cannot disagree
+        // about the colour of a multi-root window.
+        const canvas = configuredCanvasColor(scope);
         return `<!DOCTYPE html>
 <html lang="zh">
 <head>
@@ -4548,6 +4566,10 @@ function styleSheetWarningText(issue: StyleSheetIssue): string {
             return vscode.l10n.t('The style sheet has a } without a matching {');
         case 'unclosedUrl':
             return vscode.l10n.t('The style sheet has an unclosed url(');
+        // The same wording as the settings.json diagnostic (styleSheetIssueText in
+        // styleSheetSettings.ts): one problem reads the same in both places.
+        case 'invalidSelector':
+            return vscode.l10n.t('The widget selector {0} starts with a digit and can prevent Qt from parsing the style sheet. Use a class name such as QCheckBox', detail);
         case 'qtParseError':
             return vscode.l10n.t('Qt reported a style sheet problem: {0}', detail);
         default:

@@ -4047,7 +4047,15 @@
                 updateRenderMeta(state.payload);
             }
         }
-        else if (msg.type === 'gridVisibility') { showGrid(msg.showGrid !== false); }
+        else if (msg.type === 'gridVisibility') {
+            // Keep the last frame in sync like gridSize / canvasColor: a render that was deferred
+            // during a drag replays its own showGrid, and an old value would switch the dots back
+            // on (or off) after the drag.
+            const visible = msg.showGrid !== false;
+            if (state.payload) { state.payload.showGrid = visible; }
+            if (state.deferredPayload) { state.deferredPayload.showGrid = visible; }
+            showGrid(visible);
+        }
         else if (msg.type === 'gridSize') {
             if (state.payload) { state.payload.gridSize = msg.gridSize; }
             if (state.deferredPayload) { state.deferredPayload.gridSize = msg.gridSize; }

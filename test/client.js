@@ -324,6 +324,18 @@ ok('toggling the grid hides it immediately', ids.grid.hidden);
 eq('the grid visibility preference is saved', posted.find((m) => m.type === 'setGridVisibility')?.visible, false);
 sendToClient({ type: 'gridVisibility', showGrid: true });
 ok('a grid sync message can show it again', !ids.grid.hidden);
+// A saved qtDesigner.showGrid arrives as a small message, not as a render: it has to land in the
+// frame that is on screen too, or a later replay of that frame (a deferred drag frame) would
+// switch the old value back.
+const hiddenFrame = { ...payload, showGrid: false, configuredStyle: 'fusion', availableStyles: ['Windows', 'Fusion'] };
+sendToClient({ type: 'render', payload: hiddenFrame });
+ok('a frame with showGrid false hides the dots', ids.grid.hidden);
+sendToClient({ type: 'gridVisibility', showGrid: true });
+ok('a grid sync message shows them again', !ids.grid.hidden);
+eq('the grid sync is written back into the payload', hiddenFrame.showGrid, true);
+sendToClient({ type: 'gridVisibility', showGrid: false });
+eq('the same for hiding it', hiddenFrame.showGrid, false);
+sendToClient({ type: 'gridVisibility', showGrid: true });
 
 // the degrade note of custom widgets must not sit in the corner
 sendToClient({
@@ -1257,6 +1269,10 @@ console.log('\nRender frames during a drag must not rebuild the DOM');
         ids4.hotspots.children.includes(hot));
     ok('rendering during a drag does not rebuild the selection box',
         ids4.markers.children.includes(boxDuringDrag));
+    // A saved qtDesigner.showGrid also arrives while a frame is deferred by the drag: the deferred
+    // payload has to carry it, or the frame applied after the drag switches the old dots back on.
+    for (const fn of win4.message || []) { fn({ data: { type: 'gridVisibility', showGrid: false } }); }
+    ok('a grid message during a drag hides the dots at once', ids4.grid.hidden === true);
 
     fire4('mouseup', { clientX: 40, clientY: 10 });
     ok('the layer stays after release until Qt confirms the write', ids4.dragLayer.children.includes(sprite));
@@ -1271,6 +1287,7 @@ console.log('\nRender frames during a drag must not rebuild the DOM');
     ok('only the render after the write is applied',
         ids4.hotspots.children.some((c) => c.dataset.key === '0' && c.style.left === '999px'),
         JSON.stringify(ids4.hotspots.children.map((c) => [c.dataset.key, c.style.left])));
+    ok('the frame that ends the drag keeps the grid the message asked for', ids4.grid.hidden === true);
     deliver4(pl4);
     const send4 = (data) => {
         for (const fn of win4.message || []) { fn({ data }); }

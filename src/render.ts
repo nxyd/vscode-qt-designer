@@ -369,10 +369,15 @@ export class Renderer {
      * Keep only the most recent temp files.
      * Every render writes a new file named after the content hash, so without pruning they
      * pile up forever (the indentation bug once left 281 files / 3.2 GB, one of them 452 MB).
+     *
+     * Only `.ui` files are candidates: a `style-<hash>.qss` is the inline style sheet of the
+     * current setting (inlineStyleSheet) and the render in flight may be loading it right now,
+     * so deleting one would blank the preview of the next frame. They are tiny text files, one
+     * per distinct sheet text.
      */
     private pruneTmp(dir: string): void {
         let files: string[];
-        try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.ui') || f.endsWith('.qss')); } catch { return; }
+        try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.ui')); } catch { return; }
         if (files.length <= 40) { return; }
         const now = Date.now();
         if (files.length < 200 && now - this.lastPrune < 30000) { return; }

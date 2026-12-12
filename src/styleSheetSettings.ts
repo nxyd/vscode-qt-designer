@@ -15,7 +15,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import type { Disposable, TextDocument, Uri } from 'vscode';
+import type { Disposable, TextDocument, Uri, WorkspaceConfiguration } from 'vscode';
 
 import type { StyleSheetIssue } from './render';
 
@@ -291,17 +291,21 @@ export function styleSheetTextIssues(value: string): StyleSheetIssue[] {
     // masked, so #id, [attr], a quoted "1Q" value and a font family in quotes are never touched.
     const selector = digitSelectorIssue(scan);
     if (selector) { issues.push({ code: 'invalidSelector', detail: selector }); }
-    // url( without a closing ) at all: Qt drops the declaration
+    // url( without a closing ) at all: Qt drops the declaration. The scan stops at the closing
+    // brace of the rule, exactly like the helper reads the declaration: a ')' behind it belongs
+    // to the next rule and must not close this url(.
     const urlOpen = /url\(\s*/gi;
     let open: RegExpExecArray | null;
     while ((open = urlOpen.exec(scan)) !== null) {
         let level = 1;
         let i = open.index + open[0].length;
+        let closed = false;
         for (; i < scan.length; i++) {
+            if (scan[i] === '}') { break; }
             if (scan[i] === '(') { level++; }
-            else if (scan[i] === ')' && --level === 0) { break; }
+            else if (scan[i] === ')' && --level === 0) { closed = true; break; }
         }
-        if (i >= scan.length) { issues.push({ code: 'unclosedUrl' }); break; }
+        if (!closed) { issues.push({ code: 'unclosedUrl' }); break; }
         urlOpen.lastIndex = i + 1;
     }
     return issues;
@@ -347,24 +351,42 @@ function digitSelector(prelude: string): string | undefined {
 const COMMENT_ONLY = /^(?:\s*\/\*[\s\S]*?\*\/)+\s*$/;
 
 /**
- * The file check for a value that is a path, not sheet text. A real sheet has a brace in it and a
- * path never has one, so anything with braces, a semicolon, a colon or a quote is text and is not
- * checked here (that is what the preview is for). Parentheses are allowed: "Program Files (x86)"
- * is a folder like any other. A value that is only complete comments, or a url(...) token, names
- * no file at all and stays silent. `base` is the folder a relative path is resolved against,
- * undefined when it cannot be resolved safely: then nothing is reported rather than a path of the
- * wrong folder.
+ * Whether a `qtDesigner.styleSheet` value names a file instead of holding the sheet text.
+ *
+ * One predicate for both readers - the settings.json diagnostics (styleSheetPathIssue below) and
+ * the preview (lookConfig in panel.ts) - so a value can never be a path in one place and sheet
+ * text in the other. A path is a trimmed, non empty value without a brace or a semicolon (a real
+ * sheet has at least one of them) that is absolute, starts with a Windows drive letter, carries a
+ * directory separator or ends with an extension: `themes/dark`, `dark.txt` and `C:\themes\dark.qss`
+ * are files, `color: red` and `QCheckBox { color: red; }` are sheet text.
+ *
+ * A value that is nothing but complete comments, or a single url(...) token, names no file at all,
+ * and a colon that is not a drive letter starts a declaration rather than a file name. Pure: no
+ * file system, no VS Code.
+ */
+export function looksLikeStyleSheetPath(value: string): boolean {
+    const raw = value.trim();
+    if (!raw) { return false; }
+    // Sheet text that only looks like a path: a comment-only sheet, or a url(...) token
+    if (COMMENT_ONLY.test(raw) || /^url\s*\(/i.test(raw)) { return false; }
+    if (/[{};]/.test(raw)) { return false; }
+    // An absolute path and a Windows drive letter are paths on every host
+    if (path.isAbsolute(raw) || /^[a-zA-Z]:[\\/]/.test(raw)) { return true; }
+    // "color: red" is a declaration, not a file name (a drive letter was handled above)
+    if (raw.includes(':')) { return false; }
+    return /[\\/]/.test(raw) || /\.[A-Za-z0-9]+$/.test(raw);
+}
+
+/**
+ * The file check for a value that is a path, not sheet text (looksLikeStyleSheetPath decides
+ * that). Parentheses are allowed: "Program Files (x86)" is a folder like any other. `base` is the
+ * folder a relative path is resolved against, undefined when it cannot be resolved safely: then
+ * nothing is reported rather than a path of the wrong folder.
  */
 export function styleSheetPathIssue(value: string, base: string | undefined): StyleSheetIssue | undefined {
     const raw = value.trim();
-    if (!raw) { return undefined; }
-    // Sheet text that only looks like a path: a comment-only sheet, or a url(...) token
-    if (COMMENT_ONLY.test(raw) || /^url\s*\(/i.test(raw)) { return undefined; }
-    if (/[{};"'\r\n]/.test(raw)) { return undefined; }
+    if (!raw || !looksLikeStyleSheetPath(raw)) { return undefined; }
     const absolute = path.isAbsolute(raw);
-    // "color: red" is sheet text, not a path; a Windows drive letter is a path
-    if (!absolute && raw.includes(':')) { return undefined; }
-    if (!absolute && !/\.(qss|css)$/i.test(raw) && !/[\\/]/.test(raw)) { return undefined; }
     let file = raw;
     if (!absolute) {
         if (!base) { return undefined; }
@@ -584,6 +606,27 @@ function balancedParens(text: string): boolean {
         else if (c === ')') { if (--level < 0) { return false; } }
     }
     return level === 0;
+}
+
+// ------------------------------------------------------------------ showGrid
+
+/**
+ * qtDesigner.showGrid decides no pixel Qt draws (the webview paints the dots), but it still comes
+ * out of a hand-typed settings.json where `"false"`, `0` or `"0"` are common mistakes for a
+ * boolean - and `false` must never be read as "unset". Only those four spellings mean off;
+ * everything else, including a missing key, null or a stray object, keeps the grid on like the
+ * schema default. One reader for the render payload and the saved-change path (applyCanvasSettings
+ * in panel.ts), so the two can never disagree about what the setting says.
+ * Pure apart from the settings object it is handed.
+ */
+export function configuredShowGrid(cfg: Pick<WorkspaceConfiguration, 'get'>): boolean {
+    const value = cfg.get<unknown>('showGrid', true);
+    if (value === false || value === 0) { return false; }
+    if (typeof value === 'string') {
+        const text = value.trim().toLowerCase();
+        return !(text === 'false' || text === '0');
+    }
+    return true;
 }
 
 // ------------------------------------------------------------------ report
