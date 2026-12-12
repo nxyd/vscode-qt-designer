@@ -17,7 +17,7 @@ import {
     packBoxLayout, removeWidgets, renameWidget, reparentWidgets, swapPages, trailingSpacerItem,
     fontOverrideFields, resetProperty, removeXmlNodeAttribute, setCompoundField, setItemText,
     setWidgetAttribute, setWidgetProperty, setXmlNodeAttribute, singleWidgetUi,
-    paletteChildren, PaletteChild, copyWidgets, pasteWidgets, readWidgetClipboard,
+    paletteChildren, PaletteChild, copyWidgets, pasteWidgets, PastePlacement, readWidgetClipboard,
 } from './uiXml';
 import { AlignMode, Container, alignRects, minSelection, rectToString } from './align';
 import { paletteIcon } from './paletteIcons';
@@ -128,6 +128,12 @@ export interface RenderPayload {
      * them in the collapsible warning strip, never as a render error.
      */
     styleSheetWarnings?: string[];
+    /**
+     * Widgets a paste just inserted (Qt Designer selects the pasted group). It rides on the
+     * render frame that first contains them, so canvas, tree and properties can follow
+     * without a second round trip; a stale frame cannot carry it.
+     */
+    pasteSelection?: { paths: number[][]; selectionEpoch?: number };
 }
 
 /** Qt runtime type -> property tag used in the .ui XML */
@@ -636,6 +642,12 @@ interface Session {
     /** Paths of all selected widgets (used by the arrow-key nudge) */
     selection: number[][];
     selectionEpoch?: number;
+    /**
+     * Object names a paste just inserted: the next render that contains them resolves the
+     * paths and selects them (a frame rendered before the write cannot find the names).
+     * `hostEpoch` is the selection epoch at request time; a newer selection drops the paste.
+     */
+    pendingPaste?: { names: string[]; selectionEpoch?: number; hostEpoch?: number };
     /** Last render result; resent when the webview reloads, otherwise the panel stays empty */
     lastPayload?: RenderPayload;
     renderedText?: string;
@@ -1282,6 +1294,9 @@ export class PreviewManager implements vscode.Disposable {
                 }
             }
 
+            // Qt Designer selects the pasted group. Only the frame that carries the new text
+            // can resolve the names, so a stale frame or the user's next click cannot win.
+            const pasteSelection = this.resolvePasteSelection(session);
             const payload: RenderPayload = {
                 gridSize,
                 showGrid: session.showGrid ?? cfg.get<boolean>('showGrid', true),
@@ -1310,6 +1325,7 @@ export class PreviewManager implements vscode.Disposable {
                 warnings,
                 nudgeSeq: nudgeSeqAtRead,
                 dragSeq: dragSeqAtRead,
+                pasteSelection,
             };
             session.renderedText = text;
             session.lastPayload = payload;
@@ -1320,6 +1336,11 @@ export class PreviewManager implements vscode.Disposable {
                 } catch { session.disposed = true; }
             }
             this.post(session, { type: 'render', payload });
+            // The paste selection is a one-shot: a webview reload replays `lastPayload` and
+            // must not select the pasted widgets again.
+            if (payload.pasteSelection) {
+                session.lastPayload = { ...payload, pasteSelection: undefined };
+            }
 
             if (propsEpochAtStart > (session.propsEpochSent ?? 0)) {
                 session.propsEpochSent = propsEpochAtStart;
@@ -1628,6 +1649,8 @@ export class PreviewManager implements vscode.Disposable {
             case 'select': {
                 const p = msg.path as number[] | undefined;
                 if (!Array.isArray(p) || !session.flatByPath.has(p.join('.'))) { break; }
+                // A selection the user made after a paste request wins over the pending paste
+                session.pendingPaste = undefined;
                 session.selectionEpoch = typeof msg.selectionEpoch === 'number' ? msg.selectionEpoch : undefined;
                 session.selection = [p];
                 session.selectedPath = p;
@@ -1730,6 +1753,8 @@ export class PreviewManager implements vscode.Disposable {
             case 'selectMany': {
                 const many = msg.paths as number[][] | undefined;
                 if (Array.isArray(many)) {
+                    // A selection the user made after a paste request wins over the pending paste
+                    session.pendingPaste = undefined;
                     session.selectionEpoch = typeof msg.selectionEpoch === 'number' ? msg.selectionEpoch : undefined;
                     session.selection = many.filter((p) => session.flatByPath.has(p.join('.')));
                     session.selectedPath = undefined;
@@ -1812,6 +1837,7 @@ export class PreviewManager implements vscode.Disposable {
                 break;
             }
             case 'clearSelection': {
+                session.pendingPaste = undefined;
                 session.selectionEpoch = typeof msg.selectionEpoch === 'number' ? msg.selectionEpoch : undefined;
                 session.selection = [];
                 session.selectedPath = undefined;
@@ -1834,7 +1860,14 @@ export class PreviewManager implements vscode.Disposable {
                 const p = msg.path as number[] | undefined;
                 const paths = Array.isArray(msg.paths) ? (msg.paths as number[][]) : (Array.isArray(p) ? [p] : []);
                 if ((id === 'cut' || id === 'copy' || id === 'paste') && Array.isArray(p) && msg.tab === undefined) {
-                    await this.enqueue(session, () => this.editClipboard(session, id, p, paths));
+                    // Paste carries the mouse position in form coordinates (Qt Designer pastes at
+                    // the cursor) and the client's selection epoch, so the paste selection cannot
+                    // be overridden by an older frame or a click that happened before it.
+                    const raw = id === 'paste' && msg.point && typeof msg.point === 'object'
+                        ? msg.point as { x?: unknown; y?: unknown } : undefined;
+                    const point = raw ? { x: Number(raw.x), y: Number(raw.y) } : undefined;
+                    const selectionEpoch = typeof msg.selectionEpoch === 'number' ? msg.selectionEpoch : undefined;
+                    await this.enqueue(session, () => this.editClipboard(session, id, p, paths, { point, selectionEpoch }));
                 } else if (id.startsWith('designer:') && Array.isArray(p) && msg.tab === undefined) {
                     await this.enqueue(session, () => this.editDesignerAction(session, id, paths.length ? paths : [p]));
                 } else if (id === 'editStyleSheet' && Array.isArray(p) && paths.length <= 1 && msg.tab === undefined) {
@@ -2937,40 +2970,147 @@ export class PreviewManager implements vscode.Disposable {
         return selected;
     }
 
-    private pasteTarget(session: Session, pathArr: number[], index = session.index): UiWidget | undefined {
+    /**
+     * The deepest visible widget under a form point. Qt Designer picks the paste container from
+     * the selection; a paste at the mouse is expected to land where the pointer is, so the
+     * container under the pointer wins when there is one (a leaf falls through to its parent).
+     */
+    private pathAtPoint(session: Session, point: { x: number; y: number } | undefined): number[] | undefined {
+        if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) { return undefined; }
+        let best: FlatWidget | undefined;
+        for (const flat of session.flat) {
+            if (flat.visible === false || flat.internal) { continue; }
+            if (point.x < flat.x || point.y < flat.y
+                || point.x >= flat.x + flat.w || point.y >= flat.y + flat.h) { continue; }
+            if (!best || flat.path.length > best.path.length) { best = flat; }
+        }
+        return best?.path;
+    }
+
+    /**
+     * Qt Designer pastes into the closest container without a layout: the selection itself,
+     * one of its ancestors, or the page a page container shows right now. The form (root or
+     * central widget) is the fallback; a form whose root has a layout has no free space, which
+     * Designer reports instead of pasting into the layout.
+     */
+    private pasteParent(
+        session: Session, pathArr: number[], index = session.index,
+    ): { widget: UiWidget; flat: FlatWidget } | undefined {
         if (!pathArr.every(Number.isInteger)) { return undefined; }
+        const free = (p: number[]): { widget: UiWidget; flat: FlatWidget } | undefined => {
+            const flat = session.flatByPath.get(p.join('.'));
+            const widget = this.uiWidgetFor(session, p, index);
+            if (!flat || !widget || flat.visible === false || !flat.acceptsDrop) { return undefined; }
+            return widget.node.children.some((node) => node.tag === 'layout') ? undefined : { widget, flat };
+        };
         for (let depth = pathArr.length; depth >= 0; depth--) {
             const p = pathArr.slice(0, depth);
+            const own = free(p);
+            if (own) { return own; }
             const flat = session.flatByPath.get(p.join('.'));
-            const target = this.uiWidgetFor(session, p, index);
-            if (!target || !flat || flat.visible === false) { continue; }
-            if (flat.acceptsDrop) { return target; }
-            if (['QMainWindow', 'QTabWidget', 'QStackedWidget', 'QToolBox', 'QScrollArea'].includes(flat.cls)) {
-                const child = session.flat.find(w => w.visible !== false && w.acceptsDrop && w.path.length > p.length
-                    && p.every((part, i) => part === w.path[i]));
-                if (child) { return this.uiWidgetFor(session, child.path, index); }
-            }
+            if (!flat || !PAGE_HOSTS.has(flat.cls)) { continue; }
+            // The container extends the current page: the page it shows is the paste target
+            const page = session.flat.find((w) => w.visible !== false && w.acceptsDrop
+                && w.path.length > p.length && p.every((part, i) => part === w.path[i]));
+            const target = page && free(page.path);
+            if (target) { return target; }
         }
         return undefined;
     }
 
+    /**
+     * Qt Designer's paste position: the mouse point inside the container, (0, 0) when unknown.
+     * The children come from the render, so hidden pages and Qt's internal widgets are out.
+     */
+    private pastePlacement(
+        session: Session, container: FlatWidget, point: { x: number; y: number } | undefined, grid: number,
+    ): PastePlacement {
+        const x = point ? point.x - container.x : 0;
+        const y = point ? point.y - container.y : 0;
+        const prefix = container.path;
+        const siblings = session.flat
+            .filter((w) => w.visible !== false && !w.internal && w.path.length === prefix.length + 1
+                && prefix.every((part, i) => part === w.path[i]))
+            .map((w) => ({ x: w.x - container.x, y: w.y - container.y, w: w.w, h: w.h }));
+        return {
+            x: Number.isFinite(x) ? x : 0,
+            y: Number.isFinite(y) ? y : 0,
+            grid,
+            width: container.w,
+            height: container.h,
+            siblings,
+            pointer: !!point,
+        };
+    }
+
+    /**
+     * Resolve the object names a paste inserted against the fresh frame and select them.
+     * Only the render that carries the pasted widgets finds the names, so a frame that was
+     * already running cannot replace the paste selection. A selection the user made after the
+     * paste request wins: its epoch moved on, so the pending paste is dropped.
+     */
+    private resolvePasteSelection(
+        session: Session,
+    ): { paths: number[][]; selectionEpoch?: number } | undefined {
+        const pending = session.pendingPaste;
+        if (!pending) { return undefined; }
+        if (session.selectionEpoch !== pending.hostEpoch) {
+            session.pendingPaste = undefined;
+            return undefined;
+        }
+        const paths = pending.names.flatMap((name) => {
+            const flat = session.flat.find((w) => w.name === name && !w.internal);
+            return flat ? [flat.path] : [];
+        });
+        if (paths.length !== pending.names.length) { return undefined; }
+        session.pendingPaste = undefined;
+        session.selection = paths;
+        session.selectedPath = paths.length === 1 ? paths[0] : undefined;
+        session.selectionEpoch = pending.selectionEpoch ?? session.selectionEpoch;
+        session.lastSyncedSel = undefined;
+        this.updateSelectionContext(session);
+        return { paths, selectionEpoch: pending.selectionEpoch };
+    }
+
     private async editClipboard(
         session: Session, action: 'copy' | 'cut' | 'paste', p: number[], paths: number[][],
+        opts?: { point?: { x: number; y: number }; selectionEpoch?: number },
     ): Promise<void> {
         const { text, index } = await this.freshIndex(session);
         const dir = path.dirname(session.docUri.fsPath);
         if (action === 'paste') {
             const clipboard = await vscode.env.clipboard.readText();
             const ui = readWidgetClipboard(clipboard);
-            const target = this.pasteTarget(session, p, index);
-            if (!ui || !target) { return; }
-            const offset = session.gridSize ?? session.lastPayload?.gridSize ?? 10;
-            const result = pasteWidgets(text, target, clipboard, ui, offset, location =>
-                path.isAbsolute(location) ? relativeAssetPath(dir, location) : location);
-            if (result.text === undefined || result.text === text) { return; }
+            if (!ui) { return; }
+            // The pointer decides the container when it is over one; the selection is the
+            // fallback (Qt Designer's own rule) when the pointer is outside the form.
+            const pointerPath = this.pathAtPoint(session, opts?.point);
+            const parent = (pointerPath && this.pasteParent(session, pointerPath, index))
+                ?? this.pasteParent(session, p, index);
+            if (!parent) {
+                void vscode.window.setStatusBarMessage(vscode.l10n.t(
+                    'Qt Designer: The form has a layout, so there is no free space to paste into'), 3000);
+                return;
+            }
+            const grid = session.gridSize ?? session.lastPayload?.gridSize
+                ?? configuredGridSize(vscode.workspace.getConfiguration('qtDesigner', session.docUri));
+            const placement = this.pastePlacement(session, parent.flat, opts?.point, grid);
+            const result = pasteWidgets(text, parent.widget, clipboard, ui, grid, location =>
+                path.isAbsolute(location) ? relativeAssetPath(dir, location) : location, placement);
+            const names = result.names ?? [];
+            if (result.text === undefined || result.text === text || !names.length) { return; }
+            // The pasted group becomes the selection, but only once the frame that contains it
+            // arrives: the old render cannot resolve the names. A request whose epoch is older
+            // than the selection the host already has is not armed at all.
+            const hostEpoch = session.selectionEpoch;
+            if (opts?.selectionEpoch === undefined || hostEpoch === undefined || hostEpoch <= opts.selectionEpoch) {
+                session.pendingPaste = { names, selectionEpoch: opts?.selectionEpoch, hostEpoch };
+            }
+            session.propsEpoch = (session.propsEpoch ?? 0) + 1;
             session.fastRender = true;
             if (!(await this.applyText(session, result.text, true, undefined, { baseText: text, allowTextResize: true }))) {
                 session.fastRender = false;
+                session.pendingPaste = undefined;
             }
             return;
         }
@@ -3043,7 +3183,8 @@ export class PreviewManager implements vscode.Disposable {
                 edit.push({ id: 'cut', label: vscode.l10n.t('Cut'), enabled: canCopy },
                     { id: 'copy', label: vscode.l10n.t('Copy'), enabled: canCopy });
             }
-            edit.push({ id: 'paste', label: vscode.l10n.t('Paste'), enabled: hasClipboard && !!this.pasteTarget(session, pathArr) });
+            // Qt Designer only offers Paste when a container without a layout is available
+            edit.push({ id: 'paste', label: vscode.l10n.t('Paste'), enabled: hasClipboard && !!this.pasteParent(session, pathArr) });
             const ancestors = pathArr.flatMap((_, i) => {
                 const path = pathArr.slice(0, i);
                 const ancestor = session.flatByPath.get(path.join('.'));
@@ -4301,6 +4442,11 @@ const MANAGED_CHILD_CONTAINERS = new Set([
     'QTabWidget', 'QStackedWidget', 'QToolBox', 'QWizard',
 ]);
 const DROP_CONTAINERS = new Set(['QWidget', 'QFrame', 'QGroupBox', 'QDialog', 'QWizardPage', 'QMdiArea']);
+/**
+ * Containers whose visible child is the page a free paste lands on (Qt Designer's
+ * "the container extends the current page").
+ */
+const PAGE_HOSTS = new Set(['QMainWindow', 'QTabWidget', 'QStackedWidget', 'QToolBox', 'QScrollArea']);
 
 /**
  * Default size of a widget-box entry, straight from Qt Designer's widgetbox.xml: the geometry its

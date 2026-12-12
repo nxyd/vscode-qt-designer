@@ -551,6 +551,8 @@ function renderPropertyXml(
 export interface EditResult {
     text?: string;
     error?: string;
+    /** Object names of the top-level objects a paste inserted (never descendants) */
+    names?: string[];
 }
 
 /** Write one property of a widget back into the .ui text with a minimal diff. */
@@ -1278,9 +1280,56 @@ export function readWidgetClipboard(source: string): XmlNode | undefined {
         ? ui : undefined;
 }
 
+/**
+ * Qt Designer's `Grid::snapValue`: the nearest grid line, but a value exactly between two
+ * lines stays on the inner one (25 -> 20, -25 -> -20 for a step of 10).
+ */
+export function snapToGrid(value: number, grid: number): number {
+    const step = Math.max(1, Math.round(grid) || 1);
+    const rest = value % step;
+    return 2 * Math.abs(rest) > step ? value - rest + (rest > 0 ? step : -step) : value - rest;
+}
+
+/**
+ * Where Qt Designer puts a pasted group: the mouse position inside the container, snapped to
+ * the grid. A position outside the container (or no position at all) means the origin.
+ */
+export interface PastePlacement {
+    /** Mouse position in the coordinates of the target container */
+    x: number;
+    y: number;
+    /** Grid step: the snap size and the increment used to shift the group off existing children */
+    grid: number;
+    /** Size of the target container; a point outside of it falls back to (0, 0) */
+    width?: number;
+    height?: number;
+    /**
+     * The position came from the mouse. Qt shifts the group off an existing child, but a paste
+     * at the pointer must land at the pointer: with a mouse position the group is placed
+     * exactly (grid snapped), without one the old diagonal shift applies.
+     */
+    pointer?: boolean;
+    /**
+     * Parent-relative rectangles of the children that are really on screen. The host reads
+     * them from the render; the XML alone cannot tell hidden pages or Qt's internal children.
+     */
+    siblings?: Array<{ x: number; y: number; w: number; h: number }>;
+}
+
+/** Safety net for the diagonal shift loop (a container filled with children) */
+const MAX_PASTE_STEPS = 10000;
+
+/**
+ * Paste a Qt Designer clipboard document into a container.
+ *
+ * With a `placement` the group is positioned like Designer does (bounding box to the snapped
+ * mouse point, diagonal grid shift while the bottom-right corner hits a child); without one
+ * the legacy behaviour applies and the widgets are appended to the container's layout.
+ * The result carries the object names of the inserted top-level widgets.
+ */
 export function pasteWidgets(
     source: string, target: UiWidget, clipboard: string, ui: XmlNode, offset: number,
-    resourcePath: (location: string) => string,
+    resourcePath: (location: string) => string, placement?: PastePlacement,
 ): EditResult {
     const root = parseXml(source, true);
     if (!root) { return {}; }
@@ -1309,15 +1358,66 @@ export function pasteWidgets(
     }
     const indent = indentOf(source, target.node.start) + ' ';
     const targetLayout = target.node.children.find((node) => node.tag === 'layout');
+    // Qt Designer only pastes freely positioned widgets. A layout target is the internal
+    // (legacy) call path, which appends the group as layout items.
+    if (placement && targetLayout) { return {}; }
     const coords = (widget: XmlNode) => widget.children.find((node) => node.tag === 'property'
         && node.attrs.name === 'geometry')?.children.find((node) => node.tag === 'rect');
     const xy = (rect: XmlNode | undefined, axis: string) => Number(rect ? childText(rect, axis) : '') || 0;
-    const positions = new Set(target.node.children.filter((node) => node.tag === 'widget').map((node) =>
-        xy(coords(node), 'x') + ',' + xy(coords(node), 'y')));
-    let shift = Math.max(1, offset);
-    while (!targetLayout && widgets.some((widget) =>
-        positions.has((xy(coords(widget), 'x') + shift) + ',' + (xy(coords(widget), 'y') + shift)))) {
-        shift += Math.max(1, offset);
+    const box = (widget: XmlNode) => {
+        const rect = coords(widget);
+        return { x: xy(rect, 'x'), y: xy(rect, 'y'), w: xy(rect, 'width') || 80, h: xy(rect, 'height') || 24 };
+    };
+    /** `visible` false: Qt does not show the child, so the pasted group cannot hit it */
+    const hiddenChild = (node: XmlNode): boolean => {
+        const prop = node.children.find((child) => child.tag === 'property' && child.attrs.name === 'visible');
+        return prop ? childText(prop, 'bool') === 'false' : false;
+    };
+    let dx: number;
+    let dy: number;
+    if (placement) {
+        // Qt Designer moves the clipboard group's bounding box to the (grid snapped) mouse
+        // position and then shifts it diagonally by the grid while its bottom-right corner
+        // still sits on an existing child. It never clamps the group into the container.
+        const boxes = widgets.map(box);
+        const left = Math.min(...boxes.map((b) => b.x));
+        const top = Math.min(...boxes.map((b) => b.y));
+        const width = Math.max(...boxes.map((b) => b.x + b.w)) - left;
+        const height = Math.max(...boxes.map((b) => b.y + b.h)) - top;
+        const grid = Math.max(1, Math.round(placement.grid) || 1);
+        // Qt snaps the mouse point first and only then asks the container: a snapped point
+        // outside of it means the origin (formwindow.cpp: snapPoint, then rect().contains).
+        let x = snapToGrid(Math.round(placement.x), grid);
+        let y = snapToGrid(Math.round(placement.y), grid);
+        if (!Number.isFinite(x) || !Number.isFinite(y)
+            || (placement.width !== undefined && (x < 0 || x >= placement.width))
+            || (placement.height !== undefined && (y < 0 || y >= placement.height))) { x = 0; y = 0; }
+        const children = placement.siblings ?? target.node.children
+            .filter((node) => node.tag === 'widget' && !hiddenChild(node)).map(box);
+        const occupied = (px: number, py: number) => children.some((child) =>
+            px >= child.x && px < child.x + child.w && py >= child.y && py < child.y + child.h);
+        // A paste at the pointer stays at the pointer; only a paste without a mouse position
+        // keeps Qt's diagonal shift off an existing child.
+        if (!placement.pointer) {
+            for (let guard = 0; guard < MAX_PASTE_STEPS; guard++) {
+                if (!occupied(x + width - 1, y + height - 1)
+                    || (placement.height !== undefined && y + height > placement.height)) { break; }
+                x += grid;
+                y += grid;
+            }
+        }
+        dx = x - left;
+        dy = y - top;
+    } else {
+        const positions = new Set(target.node.children.filter((node) => node.tag === 'widget').map((node) =>
+            xy(coords(node), 'x') + ',' + xy(coords(node), 'y')));
+        let shift = Math.max(1, offset);
+        while (!targetLayout && widgets.some((widget) =>
+            positions.has((xy(coords(widget), 'x') + shift) + ',' + (xy(coords(widget), 'y') + shift)))) {
+            shift += Math.max(1, offset);
+        }
+        dx = shift;
+        dy = shift;
     }
     const blocks = widgets.map((widget) => {
         const ranges: Array<{ start: number; end: number; replacement: string }> = [];
@@ -1329,8 +1429,8 @@ export function pasteWidgets(
                 replace(node.start, node.openEnd,
                     xmlOpeningWithAttribute(clipboard.slice(node.start, node.openEnd), 'name', name));
             }
-            const reference = node.tag === 'zorder' || (node.tag === 'cstring' && parent?.tag === 'property'
-                && parent.attrs.name === 'buddy');
+            const reference = node.tag === 'zorder' || node.tag === 'tabstop'
+                || (node.tag === 'cstring' && parent?.tag === 'property' && parent.attrs.name === 'buddy');
             const next = reference ? names.get(node.text.trim()) : undefined;
             if (next && next !== node.text.trim()) {
                 replace(node.openEnd, clipboard.lastIndexOf('</', node.end - 1), escapeXml(next));
@@ -1341,10 +1441,11 @@ export function pasteWidgets(
         const wrapped = '<ui>' + xml + '</ui>';
         const entry = indexUi(parseXml(wrapped)).ordered[0];
         const rect = coords(widget);
-        const value = [xy(rect, 'x') + shift, xy(rect, 'y') + shift, xy(rect, 'width') || 80, xy(rect, 'height') || 24];
+        const value = [xy(rect, 'x') + dx, xy(rect, 'y') + dy, xy(rect, 'width') || 80, xy(rect, 'height') || 24];
         const positioned = setWidgetProperty(wrapped, entry, 'geometry', 'rect', value.join(',')).text;
         return indent + (positioned?.slice(4, -5) ?? xml);
     });
+    const inserted = widgets.map((widget) => assigned.get(widget)).filter((name): name is string => !!name);
     let next = insertWidgetBlocks(source, target, blocks).text;
     if (next === undefined) { return {}; }
     const custom = ui.children.find((node) => node.tag === 'customwidgets')?.children ?? [];
@@ -1365,7 +1466,7 @@ export function pasteWidgets(
         const location = resourcePath(include.attrs.location);
         if (!indexUi(parsed).qrcIncludes.includes(location)) { next = includeUiResource(next, parsed, location); }
     }
-    return parseXml(next, true) ? { text: next } : {};
+    return parseXml(next, true) ? { text: next, names: inserted } : {};
 }
 
 function xmlOpeningWithAttribute(opening: string, name: string, value: string): string {

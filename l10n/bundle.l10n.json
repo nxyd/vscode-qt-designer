@@ -52,6 +52,7 @@
   "Qt Designer: The root widget cannot be deleted": "Qt Designer: The root widget cannot be deleted",
   "Qt Designer: The result of the delete looks wrong, aborted (see the output panel)": "Qt Designer: The result of the delete looks wrong, aborted (see the output panel)",
   "Qt Designer: Failed to delete the widget": "Qt Designer: Failed to delete the widget",
+  "Qt Designer: The form has a layout, so there is no free space to paste into": "Qt Designer: The form has a layout, so there is no free space to paste into",
   "Qt Designer: The selected widgets are positioned by a layout and cannot be nudged": "Qt Designer: The selected widgets are positioned by a layout and cannot be nudged",
   "Qt Designer: The widget was not found in the .ui file": "Qt Designer: The widget was not found in the .ui file",
   "Nudge failed": "Nudge failed",

@@ -585,7 +585,7 @@ console.log('\nWidget clipboard');
     const source = '<ui><widget class="QWidget" name="form"><widget class="CustomPanel" name="panel">'
         + '<widget class="QLabel" name="label"><property name="pixmap"><pixmap>images/logo.png</pixmap></property>'
         + '<property name="buddy"><cstring>entry</cstring></property></widget>'
-        + '<widget class="QLineEdit" name="entry"/><zorder>label</zorder></widget>'
+        + '<widget class="QLineEdit" name="entry"/><tabstops><tabstop>label</tabstop><tabstop>entry</tabstop></tabstops><zorder>label</zorder></widget>'
         + '<widget class="QPushButton" name="button"><property name="icon"><iconset resource="icons.qrc">'
         + '<normaloff>:/icons/ok.png</normaloff></iconset></property></widget></widget>'
         + '<customwidgets><customwidget><class>CustomPanel</class><extends>QWidget</extends>'
@@ -607,11 +607,88 @@ console.log('\nWidget clipboard');
         ['panel', 'button'].map(name => pastedIndex.widgets.get(name)?.[0]?.layoutItem?.attrs.row), ['1', '2']);
     ok('renaming a pasted descendant also updates clipboard-local references',
         pastedIndex.widgets.has('entry_2') && pasted.includes('<cstring>entry_2</cstring>'));
+    ok('a pasted tab stop follows the renamed descendant',
+        pasted.includes('<tabstop>entry_2</tabstop>'), pasted);
     ok('relative images and resource declarations stay valid in the destination form',
         pasted.includes('<pixmap>../original/images/logo.png</pixmap>')
         && pasted.includes('resource="../original/icons.qrc"') && pasted.includes(':/icons/ok.png')
         && pastedIndex.qrcIncludes.includes('../original/icons.qrc'));
     eq('the destination receives the custom widget definition', pastedIndex.customWidgets.CustomPanel, 'QWidget');
+}
+
+console.log('\nWidget clipboard placement (Qt Designer formwindow.cpp paste)');
+{
+    const source = '<ui><widget class="QWidget" name="form">'
+        + '<widget class="QPushButton" name="ok"><property name="geometry"><rect><x>10</x><y>20</y>'
+        + '<width>40</width><height>20</height></rect></property></widget>'
+        + '<widget class="QPushButton" name="cancel"><property name="geometry"><rect><x>60</x><y>30</y>'
+        + '<width>40</width><height>20</height></rect></property></widget></widget></ui>';
+    const sourceIndex = index(source);
+    const clipboard = uiXml.copyWidgets(source,
+        ['ok', 'cancel'].map((name) => ({ widget: sourceIndex.widgets.get(name)[0] })), (file) => file);
+    const decoded = uiXml.readWidgetClipboard(clipboard);
+    const paste = (destination, placement) => {
+        const target = index(destination).ordered[0];
+        return uiXml.pasteWidgets(destination, target, clipboard, decoded, 10, (file) => file, placement);
+    };
+    const empty = '<ui><widget class="QWidget" name="main"/></ui>';
+
+    // Grid::snapValue: the nearest line, a tie stays on the inner one
+    eq('the grid snap rounds to the nearest line', [uiXml.snapToGrid(23, 10), uiXml.snapToGrid(27, 10)], [20, 30]);
+    eq('a value exactly between two lines stays on the inner one',
+        [uiXml.snapToGrid(25, 10), uiXml.snapToGrid(-25, 10), uiXml.snapToGrid(26, 10)], [20, -20, 30]);
+
+    // the group's bounding box (10,20)-(100,50) moves to the snapped mouse point
+    const placed = paste(empty, { x: 33, y: 47, grid: 10, width: 400, height: 300 });
+    eq('the group bounding box lands on the grid-snapped mouse point',
+        ['ok', 'cancel'].map((name) => geomOf(placed.text, name)), ['30,50,40,20', '80,60,40,20']);
+    eq('the paste reports the inserted top-level names', placed.names, ['ok', 'cancel']);
+    eq('a tie point stays on the inner grid line',
+        ['ok', 'cancel'].map((name) => geomOf(paste(empty, { x: 25, y: 25, grid: 10 }).text, name)),
+        ['20,20,40,20', '70,30,40,20']);
+    eq('a mouse position outside the container falls back to the origin',
+        ['ok', 'cancel'].map((name) => geomOf(paste(empty, { x: 500, y: 20, grid: 10, width: 400, height: 300 }).text, name)),
+        ['0,0,40,20', '50,10,40,20']);
+    eq('a point that only snaps outside the container falls back to the origin',
+        ['ok', 'cancel'].map((name) => geomOf(paste(empty, { x: 97, y: 47, grid: 10, width: 100, height: 300 }).text, name)),
+        ['0,0,40,20', '50,10,40,20']);
+
+
+    // bottom-right corner on an existing child: shift diagonally until it is free
+    const blocker = (w, h) => '<ui><widget class="QWidget" name="main">'
+        + '<widget class="QLabel" name="blocker"><property name="geometry"><rect><x>0</x><y>0</y>'
+        + '<width>' + w + '</width><height>' + h + '</height></rect></property></widget></widget></ui>';
+    eq('the group is shifted by the grid while its bottom-right corner hits a child',
+        ['ok', 'cancel'].map((name) => geomOf(paste(blocker(100, 100), { x: 0, y: 0, grid: 10, width: 400, height: 300 }).text, name)),
+        ['20,20,40,20', '70,30,40,20']);
+    // the shift stops as soon as the bottom-right corner passes the parent's last row
+    const bottom = paste(blocker(400, 200), { x: 0, y: 0, grid: 10, width: 400, height: 25 });
+    eq('the shift stops when the group bottom passes the parent bottom edge',
+        ['ok', 'cancel'].map((name) => geomOf(bottom.text, name)), ['0,0,40,20', '50,10,40,20']);
+    ok('the group is not clamped into the container (bottom 30 > height 25)',
+        geomOf(bottom.text, 'cancel').split(',').map(Number)[1] + 20 > 25);
+    // the host passes the rectangles the renderer really shows (hidden pages are not hit)
+    eq('the host supplies the visible child rectangles of the frame',
+        ['ok', 'cancel'].map((name) => geomOf(paste(empty, {
+            x: 0, y: 0, grid: 10, width: 400, height: 300, siblings: [{ x: 0, y: 0, w: 100, h: 100 }],
+        }).text, name)), ['20,20,40,20', '70,30,40,20']);
+    const hiddenBlocker = '<ui><widget class="QWidget" name="main">'
+        + '<widget class="QLabel" name="blocker"><property name="visible"><bool>false</bool></property>'
+        + '<property name="geometry"><rect><x>0</x><y>0</y><width>400</width><height>200</height></rect></property>'
+        + '</widget></widget></ui>';
+    eq('an explicitly hidden child does not block the group',
+        ['ok', 'cancel'].map((name) => geomOf(paste(hiddenBlocker, { x: 0, y: 0, grid: 10, width: 400, height: 300 }).text, name)),
+        ['0,0,40,20', '50,10,40,20']);
+
+
+    // Qt Designer never pastes into a layout; the legacy append path stays for internal callers
+    const laidOut = '<ui><widget class="QWidget" name="main"><layout class="QGridLayout" name="grid">'
+        + '<item><widget class="QPushButton" name="existing"/></item></layout></widget></ui>';
+    const refused = paste(laidOut, { x: 10, y: 10, grid: 10 });
+    ok('a container with a layout refuses a free paste', refused.text === undefined && !refused.error);
+    const legacy = uiXml.pasteWidgets(laidOut, index(laidOut).ordered[0], clipboard, decoded, 10, (file) => file);
+    eq('without a placement the widgets are still appended to the layout',
+        ['ok', 'cancel'].map((name) => index(legacy.text).widgets.get(name)?.[0]?.layoutItem?.attrs.row), ['1', '2']);
 }
 
 console.log('');

@@ -52,6 +52,7 @@
   "Qt Designer: The root widget cannot be deleted": "Qt Designer: 根控件不能删除",
   "Qt Designer: The result of the delete looks wrong, aborted (see the output panel)": "Qt Designer: 删除后的结构不对，已中止（详见输出面板）",
   "Qt Designer: Failed to delete the widget": "Qt Designer: 删除控件失败",
+  "Qt Designer: The form has a layout, so there is no free space to paste into": "Qt Designer: 窗体已使用布局，没有可自由粘贴的位置",
   "Qt Designer: The selected widgets are positioned by a layout and cannot be nudged": "Qt Designer: 选中的控件在布局里，位置由布局管理，不能微调",
   "Qt Designer: The widget was not found in the .ui file": "Qt Designer: 在 .ui 里找不到这个控件，没法微调",
   "Nudge failed": "微调失败",

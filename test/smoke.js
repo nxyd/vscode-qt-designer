@@ -1979,6 +1979,167 @@ async function main() {
         try { fs.unlinkSync(editPath); } catch { /* ignore */ }
     }
 
+    // ------------------------------- paste follows Qt Designer's formwindow.cpp placement rules
+    // The group's bounding box moves to the grid-snapped mouse point, is shifted diagonally while
+    // its bottom-right corner sits on a visible child, and is never clamped into the container.
+    {
+        const pastePath = path.join(os.tmpdir(), 'qtui-paste-placement.ui');
+        fs.writeFileSync(pastePath, '<?xml version="1.0" encoding="UTF-8"?>\n<ui version="4.0"><class>PasteForm</class>'
+            + '<widget class="QWidget" name="PasteForm">\n'
+            + ' <property name="geometry"><rect><x>0</x><y>0</y><width>400</width><height>300</height></rect></property>\n'
+            + ' <widget class="QPushButton" name="src"><property name="geometry">'
+            + '<rect><x>10</x><y>20</y><width>40</width><height>20</height></rect></property>'
+            + '<property name="text"><string>A</string></property></widget>\n'
+            + ' <widget class="QPushButton" name="other"><property name="geometry">'
+            + '<rect><x>200</x><y>200</y><width>40</width><height>20</height></rect></property></widget>\n'
+            + '</widget></ui>\n');
+        const pastePanel = await openUi(pastePath);
+        const frame0 = pastePanel._msgs.filter((m) => m.type === 'render').pop();
+        const src = frame0 && frame0.payload.widgets.find((w) => w.name === 'src');
+        const other = frame0 && frame0.payload.widgets.find((w) => w.name === 'other');
+        check('the paste fixture rendered', !!src && !!other);
+        const docText = () => docTexts.get(pastePath) ?? fs.readFileSync(pastePath, 'utf8');
+        const geomOf = (name) => uiXml.indexUi(uiXml.parseXml(docText())).widgets.get(name)?.[0]
+            ?.props.get('geometry')?.value;
+        const waitFrame = async (from, accept) => {
+            for (let i = 0; i < 400; i++) {
+                const frame = pastePanel._msgs.filter((m) => m.type === 'render').slice(from).pop();
+                if (frame && accept(frame)) { return frame; }
+                await new Promise((r) => setTimeout(r, 25));
+            }
+            return undefined;
+        };
+        const waitMsg = async (type, from) => {
+            for (let i = 0; i < 200; i++) {
+                const msg = pastePanel._msgs.filter((m) => m.type === type).slice(from).pop();
+                if (msg) { return msg; }
+                await new Promise((r) => setTimeout(r, 25));
+            }
+            return undefined;
+        };
+        if (src && other) {
+            // one widget: the group lands on the snapped point and becomes the selection
+            await pastePanel._receive({ type: 'menuAction', id: 'copy', path: src.path, paths: [src.path] });
+            const renders = pastePanel._msgs.filter((m) => m.type === 'render').length;
+            const selects = pastePanel._msgs.filter((m) => m.type === 'select').length;
+            await pastePanel._receive({
+                type: 'menuAction', id: 'paste', path: [], paths: [[]],
+                point: { x: 133, y: 47 }, selectionEpoch: 3,
+            });
+            const frame = await waitFrame(renders, (m) => !!m.payload.pasteSelection);
+            check('the frame that carries the pasted widget reports the paste selection', !!frame);
+            check('the pasted widget lands on the grid-snapped mouse point (133,47 -> 130,50)',
+                geomOf('src_2') === '130,50,40,20', String(geomOf('src_2')));
+            const pasted = frame && frame.payload.widgets.find((w) => w.name === 'src_2');
+            check('the paste selection names the inserted widget, not its parent',
+                !!pasted && JSON.stringify(frame.payload.pasteSelection.paths) === JSON.stringify([pasted.path]));
+            check('the paste selection carries the client selection epoch',
+                frame?.payload.pasteSelection?.selectionEpoch === 3,
+                String(frame?.payload.pasteSelection?.selectionEpoch));
+            const selected = await waitMsg('select', selects);
+            check('the pasted widget is selected in canvas, tree and properties',
+                !!pasted && JSON.stringify(selected?.payload?.path) === JSON.stringify(pasted.path),
+                JSON.stringify(selected?.payload?.path));
+            await pastePanel._receive({ type: 'refresh' });
+            const later = pastePanel._msgs.filter((m) => m.type === 'render').pop();
+            check('the paste selection is a one-shot (no later frame repeats it)',
+                !later?.payload?.pasteSelection);
+
+            // two widgets: both are selected, the relative geometry of the group is kept
+            await pastePanel._receive({
+                type: 'menuAction', id: 'copy', path: src.path, paths: [src.path, other.path],
+            });
+            const renders2 = pastePanel._msgs.filter((m) => m.type === 'render').length;
+            const many = pastePanel._msgs.filter((m) => m.type === 'selectMany').length;
+            await pastePanel._receive({
+                type: 'menuAction', id: 'paste', path: [], paths: [[]],
+                point: { x: 0, y: 0 }, selectionEpoch: 4,
+            });
+            const frame2 = await waitFrame(renders2, (m) => (m.payload.pasteSelection?.paths.length ?? 0) === 2);
+            check('pasting two widgets selects both of them', !!frame2);
+            check('the pasted group keeps the relative geometry of the clipboard',
+                geomOf('src_3') === '0,0,40,20' && geomOf('other_2') === '190,180,40,20',
+                `${geomOf('src_3')} / ${geomOf('other_2')}`);
+            const selectedMany = await waitMsg('selectMany', many);
+            check('the multi-selection reaches the properties panel',
+                (selectedMany?.payload?.paths ?? []).length === 2,
+                JSON.stringify(selectedMany?.payload?.paths));
+            // a click after the paste request wins over the pending paste selection
+            const renders3 = pastePanel._msgs.filter((m) => m.type === 'render').length;
+            const selects3 = pastePanel._msgs.filter((m) => m.type === 'select').length;
+            await pastePanel._receive({ type: 'menuAction', id: 'paste', path: [], paths: [[]], selectionEpoch: 5 });
+            await pastePanel._receive({ type: 'select', path: other.path, selectionEpoch: 6 });
+            await waitFrame(renders3, (m) => m.payload.widgets.some((w) => w.name === 'src_4'));
+            const afterClick = await waitMsg('select', selects3);
+            check('a click after the paste request is not overwritten by the paste selection',
+                JSON.stringify(afterClick?.payload?.path) === JSON.stringify(other.path),
+                JSON.stringify(afterClick?.payload?.path));
+        }
+        pastePanel.dispose();
+        try { fs.unlinkSync(pastePath); } catch { /* ignore */ }
+
+        // a form whose root has a layout: Qt Designer refuses the free paste with a hint
+        const laidOutPath = path.join(os.tmpdir(), 'qtui-paste-layout.ui');
+        fs.writeFileSync(laidOutPath, '<?xml version="1.0" encoding="UTF-8"?>\n<ui version="4.0"><class>LaidOut</class>'
+            + '<widget class="QWidget" name="LaidOut">'
+            + '<property name="geometry"><rect><x>0</x><y>0</y><width>300</width><height>200</height></rect></property>'
+            + '<layout class="QVBoxLayout" name="vbox"><item><widget class="QPushButton" name="only"/></item></layout>'
+            + '</widget></ui>\n');
+        const laidOutPanel = await openUi(laidOutPath);
+        const laidOutBefore = docTexts.get(laidOutPath) ?? fs.readFileSync(laidOutPath, 'utf8');
+        state.status = null;
+        await laidOutPanel._receive({
+            type: 'menuAction', id: 'paste', path: [], paths: [[]], point: { x: 10, y: 10 },
+        });
+        check('a form whose root has a layout refuses the free paste',
+            (docTexts.get(laidOutPath) ?? fs.readFileSync(laidOutPath, 'utf8')) === laidOutBefore);
+        check('the refusal is a non-blocking hint (status bar, no modal dialog)',
+            String(state.status ?? '').includes('no free space to paste into'), String(state.status));
+        laidOutPanel.dispose();
+        try { fs.unlinkSync(laidOutPath); } catch { /* ignore */ }
+    }
+
+    {
+        // The pointer picks the paste container: pasting over another widget must not fall back
+        // to the selected widget's container (which put the copy at that container's origin).
+        const fixture = path.join(storageDir, 'paste-pointer.ui');
+        fs.writeFileSync(fixture, '<?xml version="1.0" encoding="UTF-8"?>\n<ui version="4.0"><class>PointerForm</class>'
+            + '<widget class="QWidget" name="PointerForm"><property name="geometry"><rect><x>0</x><y>0</y>'
+            + '<width>400</width><height>300</height></rect></property>'
+            + '<widget class="QGroupBox" name="box"><property name="geometry"><rect><x>50</x><y>60</y>'
+            + '<width>150</width><height>100</height></rect></property>'
+            + '<widget class="QPushButton" name="ok"><property name="geometry"><rect><x>10</x><y>10</y>'
+            + '<width>80</width><height>30</height></rect></property>'
+            + '<property name="text"><string>OK</string></property></widget></widget></widget></ui>\n');
+        const panel = await openUi(fixture);
+        const pathOf = (name) => panel._msgs.findLast((m) => m.type === 'render')
+            ?.payload.widgets.find((w) => w.name === name)?.path;
+        const geom = (name) => uiXml.indexUi(uiXml.parseXml(docTexts.get(fixture) ?? ''))
+            .widgets.get(name)?.[0]?.props.get('geometry')?.value;
+        const paste = async (point) => {
+            await panel._receive({ type: 'menuAction', id: 'paste', path: pathOf('ok'),
+                paths: [pathOf('ok')], point });
+            await new Promise((r) => setTimeout(r, 450));
+            await panel._receive({ type: 'refresh' });
+        };
+        await panel._receive({ type: 'menuAction', id: 'copy', path: pathOf('ok'), paths: [pathOf('ok')] });
+        // the pointer is on the form background, away from the copied button's group box
+        await paste({ x: 200, y: 200 });
+        check('a paste with the pointer outside the selected container lands at the pointer',
+            geom('ok_2') === '200,200,80,30', geom('ok_2'));
+        // the pointer is over the group box (and over its button): the copy goes into that box
+        await paste({ x: 120, y: 90 });
+        check('a paste with the pointer over another container uses that container',
+            geom('ok_3') === '70,30,80,30', geom('ok_3'));
+        // the pointer is over the copied button inside the box, so the group's bottom-right
+        // corner would sit on that button: Qt's shift loop pushes the group diagonally by the
+        // grid, which moves it away from the pointer. A paste at the pointer must stay there.
+        await paste({ x: 60, y: 70 });
+        check('a paste at the pointer inside a container stays at the pointer (no diagonal shift)',
+            geom('ok_4') === '10,10,80,30', geom('ok_4'));
+        panel.dispose();
+    }
+
     // ------------------------ deleting a big widget (a whole QTabWidget) must not hit the size guard
     // a 5-page QTabWidget is most of the file, deleting it legitimately shrinks the file a lot;
     // the old "abort when the delta exceeds 50%" guard blocked that normal delete.

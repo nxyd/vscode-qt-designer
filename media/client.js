@@ -130,6 +130,10 @@
         sidePeek: false,
         /** Where the context menu opened and for which widget */
         menuAt: null,
+        /** Form point of the pointer while it is inside the canvas (Qt: Ctrl+V pastes at the mouse) */
+        canvasPointer: null,
+        /** Last applied pasteSelection, so a replayed render frame cannot take the selection back */
+        appliedPasteKey: null,
         /** Rect of the clicked tab, used to place the inline editor */
         /** Widget the mouse is over (key), decides whether the page switcher shows up */
         hoverPath: null,
@@ -461,6 +465,10 @@
             state.requestedSelKey = null;
         }
 
+        // Qt: a paste reports back the widgets it created and selected; adopt them (before the
+        // repaint and the property request below) so canvas, tree and panel show the copies.
+        applyPasteSelection(payload.pasteSelection);
+
         // Only transient hints belong here (nudge blocked by a layout, script errors, ...).
         // The degrade note of custom widgets goes to the output panel only.
         el.status.textContent = '';
@@ -600,7 +608,7 @@
                     e.preventDefault();
                     if (state.paletteDrag) { setPaletteDrag(null); return; }
                     if (!state.selected.has(pathKey(w.path))) { pick(w.path, false); }
-                    requestMenu(e.clientX, e.clientY, w.path, t.i, [w.path]);
+                    requestMenu(e.clientX, e.clientY, w.path, t.i, [w.path], pointInForm(e));
                 });
                 h.addEventListener('click', (e) => {
                     e.stopPropagation();
@@ -1117,6 +1125,35 @@
 
     function keyToPath(key) {
         return key === '' ? [] : key.split('.').map(Number);
+    }
+
+    /**
+     * Adopt the selection the extension reported for a paste (Qt: the copies become selected).
+     *
+     * The paths come from the render frame built for that paste, so they are only current while
+     * the user has not selected something else since — that is what `selectionEpoch` guards. The
+     * key of the last applied one keeps a replayed frame from taking the selection back.
+     */
+    function applyPasteSelection(pasted) {
+        if (!pasted || !Array.isArray(pasted.paths)) { return false; }
+        if (pasted.selectionEpoch !== undefined && pasted.selectionEpoch !== state.selectionEpoch) {
+            return false;
+        }
+        const key = JSON.stringify([pasted.paths, pasted.selectionEpoch]);
+        if (key === state.appliedPasteKey) { return false; }
+        const selected = new Set();
+        let primary = null;
+        for (const path of pasted.paths) {
+            if (!Array.isArray(path) || !state.byPath.has(pathKey(path))) { continue; }
+            selected.add(pathKey(path));
+            // The last path is the primary, the way clicking the copies would leave it.
+            primary = path;
+        }
+        if (!selected.size && pasted.paths.length) { return false; }
+        state.appliedPasteKey = key;
+        state.selected = selected;
+        state.primary = primary;
+        return true;
     }
 
     const HANDLES = [
@@ -2306,12 +2343,18 @@
             state.primary = w.path;
             paintSelection();
         }
-        requestMenu(e.clientX, e.clientY, w.path);
+        requestMenu(e.clientX, e.clientY, w.path, undefined, undefined, pointInForm(e));
     });
 
     // Hover highlight / HUD: computed once for the whole canvas to avoid :hover flicker
     el.stage.addEventListener('mousemove', hoverAt);
     el.stage.addEventListener('mouseleave', clearHover);
+
+    // Qt pastes a clipboard widget at the mouse, so keep the form point of the pointer. Off the
+    // canvas (tree, property panel, outside the form) pointInForm() yields null: a stale point is
+    // never used, the host then decides where the copy goes.
+    window.addEventListener('mousemove', (e) => { state.canvasPointer = pointInForm(e); });
+    document.addEventListener('mouseleave', () => { state.canvasPointer = null; });
 
     // Fallback: releasing outside the webview (for example over the terminal panel) means the
     // iframe never sees mouseup and the drag sticks, swallowing every arrow key. These fix that.
@@ -3252,6 +3295,19 @@
         return { x, y };
     }
 
+    /**
+     * Where a keyboard paste belongs: Qt pastes at the current mouse position. The tracked point
+     * is null as soon as the pointer leaves the canvas or the form, and the host then falls back
+     * to its own origin rule instead of a coordinate the user has long moved away from.
+     */
+    function canvasPastePoint() {
+        const p = state.canvasPointer;
+        const form = state.payload;
+        if (!p || !form || form.error) { return null; }
+        if (p.x < 0 || p.y < 0 || p.x >= form.width || p.y >= form.height) { return null; }
+        return { x: p.x, y: p.y };
+    }
+
     function gridRailTarget(point, exclude = []) {
         const onRail = (widget, tolerance) => {
             if (widget?.layoutClass !== 'QGridLayout' || !widget.acceptsDrop || widget.internal
@@ -4031,7 +4087,7 @@
         else if (msg.type === 'menu') {
             const at = state.menuAt;
             if (!at || (msg.request !== undefined && msg.request !== at.request)) { return; }
-            showMenu(at.x, at.y, msg.items || [], msg.path, at.paths, msg.tab);
+            showMenu(at.x, at.y, msg.items || [], msg.path, at.paths, msg.tab, at.point);
         }
         else if (msg.type === 'textEdit') {
             beginTextEdit(msg);
@@ -4096,15 +4152,24 @@
         menu.style.top = Math.max(margin, Math.min(y, vh - bounds.height - margin)) + 'px';
     }
 
-    function showMenu(x, y, items, path, paths, tab) {
+    /** @param point form point the menu was opened at, used by Qt-style "Paste" */
+    function showMenu(x, y, items, path, paths, tab, point) {
         hideMenu();
         if (!items.some((it) => !it.sep && it.enabled)) { return; }
         function activate(it) {
+            const openedAt = point;
             hideMenu();
             if (it.id === 'selectAll') { selectAllWidgets(); return; }
             if (it.id === 'selectAncestorPath') { pick(it.path, false); return; }
             if (it.id === 'props') { setSidePane('props'); return; }
-            vscode.postMessage({ type: 'menuAction', id: it.id, path, paths, tab });
+            const message = { type: 'menuAction', id: it.id, path, paths, tab };
+            if (it.id === 'paste') {
+                // Qt: the pasted widgets land where the menu was opened, not where the row was
+                // clicked. The epoch drops a paste the user selected past while it was running.
+                if (openedAt) { message.point = openedAt; }
+                message.selectionEpoch = state.selectionEpoch;
+            }
+            vscode.postMessage(message);
         }
         function openSubmenu(it, button, focus) {
             clearTimeout(submenuCloseTimer);
@@ -4188,11 +4253,15 @@
         Array.from(menuEl.children).find(node => node.tagName === 'BUTTON' && !node.disabled)?.focus({ preventScroll: true });
     }
 
-    /** Ask the extension for the menu items (it knows what the widget supports) */
-    function requestMenu(x, y, pathArr, tab, paths = [...state.selected].map(keyToPath)) {
+    /**
+     * Ask the extension for the menu items (it knows what the widget supports).
+     *
+     * @param point form point the menu was opened at (null outside the canvas) — Qt pastes there
+     */
+    function requestMenu(x, y, pathArr, tab, paths = [...state.selected].map(keyToPath), point = null) {
         hideMenu();
         state.menuAt = {
-            x, y, path: pathArr,
+            x, y, path: pathArr, point,
             paths, request: ++menuRequest,
         };
         vscode.postMessage({
@@ -4341,8 +4410,19 @@
             e.preventDefault();
             e.stopPropagation();
             hideMenu();
-            vscode.postMessage({ type: 'menuAction', id: { x: 'cut', c: 'copy', v: 'paste' }[key],
-                path: state.primary ?? [], paths: [...state.selected].map(keyToPath) });
+            const message = {
+                type: 'menuAction', id: { x: 'cut', c: 'copy', v: 'paste' }[key],
+                path: state.primary ?? [], paths: [...state.selected].map(keyToPath),
+            };
+            if (key === 'v') {
+                // Qt: Ctrl+V pastes at the current mouse position. No point (the pointer left the
+                // canvas) means the host keeps its own origin rule. The epoch lets the render that
+                // follows drop a paste the user has selected past in the meantime.
+                const point = canvasPastePoint();
+                if (point) { message.point = point; }
+                message.selectionEpoch = state.selectionEpoch;
+            }
+            vscode.postMessage(message);
             return;
         }
 

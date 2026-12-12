@@ -1500,6 +1500,29 @@ console.log('\nContext menu / Delete / double-click text edit');
         ok(key + ' leaves text input clipboard handling alone', !posted.some((m) => m.type === 'menuAction'));
     }
 
+    // Qt: Paste lands where the menu was opened / at the pointer, and the copies become selected
+    posted.length = 0;
+    ids.stage.dispatch('contextmenu', ev({ clientX: 50 * zoom, clientY: 25 * zoom }));
+    sendToClient({ type: 'menu', path: [0], items: [{ id: 'paste', label: 'Paste', enabled: true }] });
+    menuEl().children.find((c) => c.textContent === 'Paste').dispatch('click', ev());
+    const menuPaste = posted.find((m) => m.type === 'menuAction');
+    eq('the context menu Paste uses the point the menu was opened at', menuPaste && menuPaste.point, { x: 50, y: 25 });
+    ok('Paste carries the current selection epoch',
+        menuPaste && typeof menuPaste.selectionEpoch === 'number');
+
+    posted.length = 0;
+    dispatchWindow('mousemove', ev({ clientX: 80 * zoom, clientY: 40 * zoom }));
+    dispatchWindow('keydown', ev({ key: 'v', ctrlKey: true, target: { tagName: 'BODY' } }));
+    const keyPaste = posted.find((m) => m.type === 'menuAction' && m.id === 'paste');
+    eq('Ctrl+V pastes at the pointer inside the canvas', keyPaste && keyPaste.point, { x: 80, y: 40 });
+    dispatchWindow('mousemove', ev({ clientX: 5000, clientY: 5000 }));
+    posted.length = 0;
+    dispatchWindow('keydown', ev({ key: 'v', ctrlKey: true, target: { tagName: 'BODY' } }));
+    const offCanvas = posted.find((m) => m.type === 'menuAction' && m.id === 'paste');
+    ok('Ctrl+V with the pointer off the canvas sends no point',
+        offCanvas && offCanvas.point === undefined, JSON.stringify(offCanvas));
+
+
     // the Delete key
     posted.length = 0;
     const delEv = {
@@ -2817,6 +2840,21 @@ console.log('\nWebview script errors are reported to the extension');
     ok('a script error reports webviewError', !!err && err.message === 'boom', JSON.stringify(err));
     ok('the report carries the location', !!err && /client\.js:12/.test(String(err.where)), err && err.where);
     ok('the error is shown in the status line too', /Script error/.test(ids.status.textContent), ids.status.textContent);
+}
+
+console.log('\nPaste selection of the frame that carries the copies');
+{
+    // The extension reports the widgets a paste created; the frame that contains them selects
+    // them (Qt selects the pasted top-level widgets). The epoch guard keeps a later click safe.
+    const pasted = { path: [2], depth: 1, name: 'btn_2', cls: 'QPushButton', x: 90, y: 40, w: 80, h: 30,
+        childCount: 0, nameIndex: 0 };
+    sendToClient({ type: 'render', payload: { ...payload, widgets: [...payload.widgets, pasted],
+        pasteSelection: { paths: [[2]] } } });
+    posted.length = 0;
+    dispatchWindow('keydown', { key: 'Delete', shiftKey: false, ctrlKey: false, metaKey: false,
+        target: { tagName: 'BODY' }, preventDefault() { }, stopPropagation() { } });
+    const pastedDelete = posted.find((m) => m.type === 'deleteWidget');
+    eq('the pasted widgets are the selection of the new frame', pastedDelete && pastedDelete.paths, [[2]]);
 }
 
 console.log(`\n${failures === 0 ? 'All passed' : failures + ' failed'}`);
