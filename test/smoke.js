@@ -3388,6 +3388,29 @@ async function main() {
         diagPanel.dispose();
     }
 
+    {
+        // settings.json side of the same setting: the JSONC scanner of styleSheetSettings.ts. It is
+        // required product code (the extension registers its diagnostics), so the module is loaded
+        // without a fallback - a missing build has to fail the run, not skip quietly. The scanner
+        // itself is a pure text function: no Qt and no VS Code needed for these cases.
+        const findSetting = require('../out/styleSheetSettings.js').findStyleSheetSetting;
+        const plain = '{\n  "editor.tabSize": 4,\n  "qtDesigner.styleSheet": "themes/dark.qss"\n}\n';
+        const hit = findSetting(plain);
+        check('the settings.json scanner reads the value and its exact range',
+            hit?.value === 'themes/dark.qss'
+            && plain.slice(hit.start, hit.end) === '"themes/dark.qss"', JSON.stringify(hit));
+        const commented = findSetting('{\n  /* the sheet of this project */\n'
+            + '  "qtDesigner.styleSheet": "QCheckBox { background: #ff00ff; }",\n}\n');
+        check('comments, braces in the sheet and a trailing comma do not hide the setting',
+            commented?.value === 'QCheckBox { background: #ff00ff; }', JSON.stringify(commented));
+        const elsewhere = findSetting('{\n  "editor.rulers": [],\n  "notes": "qtDesigner.styleSheet is unset"\n}\n');
+        check('the setting name inside another value is not the setting', elsewhere === undefined,
+            JSON.stringify(elsewhere));
+        const twice = findSetting('{\n  "qtDesigner.styleSheet": "first.qss",\n'
+            + '  "qtDesigner.styleSheet": "second.qss"\n}\n');
+        check('a duplicated key keeps the last value, like JSON.parse',
+            twice?.value === 'second.qss', JSON.stringify(twice));
+    }
     let blueResourcePng;
     {
         // Updating an asset without touching its QRC manifest must change the preview on refresh.

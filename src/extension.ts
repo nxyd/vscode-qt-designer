@@ -5,6 +5,7 @@ import { PreviewManager } from './panel';
 import { Renderer } from './render';
 import { Toolchain } from './toolchain';
 import { createForm } from './newForm';
+import { registerStyleSheetSettingDiagnostics } from './styleSheetSettings';
 
 let manager: PreviewManager | undefined;
 
@@ -18,7 +19,10 @@ export function activate(context: vscode.ExtensionContext): void {
     // The resident renderer process has to die together with the extension
     context.subscriptions.push({ dispose: () => renderer.dispose() });
     context.subscriptions.push(manager);
-
+    // settings.json: a broken qtDesigner.styleSheet value is marked while typing (the preview
+    // itself still renders; the Qt parser messages stay in its warning strip)
+    const settingsDiagnostics = registerStyleSheetSettingDiagnostics();
+    if (settingsDiagnostics) { context.subscriptions.push(settingsDiagnostics); }
     // Custom editor: .ui files open in their own tab
     context.subscriptions.push(vscode.window.registerCustomEditorProvider(
         QtUiEditorProvider.viewType,

@@ -41,7 +41,8 @@
   },
   "activationEvents": [
     "onCommand:qtui.createForm",
-    "onCustomEditor:qtui.editor"
+    "onCustomEditor:qtui.editor",
+    "onLanguage:jsonc"
   ],
   "contributes": {
     "languages": [
@@ -301,7 +302,7 @@
           "description": "%config.showGrid.description%"
         },
         "qtDesigner.gridSize": {
-          "type": "number",
+          "type": "integer",
           "default": 10,
           "minimum": 1,
           "maximum": 200,
@@ -335,7 +336,7 @@
     "vscode:prepublish": "npm run compile",
     "package:vsix": "vsce package --no-dependencies --allow-missing-repository --no-rewrite-relative-links",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile && node test/align.js && node test/tree.js && node test/uiXml.js && node test/designerActions.js && node test/cursorLocale.js && node test/paletteEditor.js && node test/structuredEditors.js && node test/flagNumberEditors.js && node test/textFontEditors.js && node test/styleSheetEditor.js && node test/richTipEditor.js && node test/client.js && node test/render-all.js && node test/smoke.js && node test/e2e.js"
+    "test": "npm run compile && node test/align.js && node test/tree.js && node test/uiXml.js && node test/designerActions.js && node test/cursorLocale.js && node test/paletteEditor.js && node test/structuredEditors.js && node test/flagNumberEditors.js && node test/textFontEditors.js && node test/styleSheetEditor.js && node test/settingsValidation.js && node test/richTipEditor.js && node test/client.js && node test/render-all.js && node test/smoke.js && node test/e2e.js"
   },
   "devDependencies": {
     "@types/node": "^20.11.30",
