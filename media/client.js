@@ -417,6 +417,9 @@
         showGrid(payload.showGrid !== false);
         syncStylePicker(payload.configuredStyle, payload.availableStyles);
         applyGridSize(payload.gridSize);
+        // Only a payload that says something about the colour may change it: an older frame
+        // keeps the colour the HTML started with.
+        if (payload.canvasColor !== undefined) { applyCanvasColor(payload.canvasColor); }
 
         const oldWidgets = state.byPath;
         paintNativeHover();
@@ -3805,6 +3808,19 @@
     }
 
     /**
+     * Canvas background from `qtDesigner.canvasColor`: the one custom property the panel HTML
+     * starts with. Empty removes it, so the canvas follows the editor theme again. A saved
+     * setting arrives here while the preview stays as it is - no Qt frame for a colour.
+     */
+    function applyCanvasColor(value) {
+        // An empty custom property is dropped by the CSSOM, so `var(--qtui-canvas, ...)` in
+        // preview.css falls back to the editor theme again.
+        const style = document.body?.style;
+        if (!style) { return; }
+        style.setProperty('--qtui-canvas', typeof value === 'string' ? value.trim() : '');
+    }
+
+    /**
      * Problems of the global style sheet setting (missing file, pasted C++ wrapper, broken
      * structure, a message Qt printed). They never block the preview: the strip stays collapsed
      * and only lists plain text. A frame without warnings clears it, so nothing stale survives
@@ -3980,6 +3996,11 @@
             if (state.payload) { state.payload.gridSize = msg.gridSize; }
             if (state.deferredPayload) { state.deferredPayload.gridSize = msg.gridSize; }
             applyGridSize(msg.gridSize);
+        }
+        else if (msg.type === 'canvasColor') {
+            if (state.payload) { state.payload.canvasColor = msg.canvasColor; }
+            if (state.deferredPayload) { state.deferredPayload.canvasColor = msg.canvasColor; }
+            applyCanvasColor(msg.canvasColor);
         }
         else if (msg.type === 'select' || msg.type === 'selectMany') {
             if (msg.selectionEpoch !== undefined && msg.selectionEpoch !== state.selectionEpoch) { return; }

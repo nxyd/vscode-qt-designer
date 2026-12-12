@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
-import { RenderOutput, Renderer, FlatWidget, findWidget, flatten, HelperWidget, HelperProp, PropertyCatalogs, StyleSheetIssue, TabRect, TextAnchor } from './render';
+import { RenderOutput, Renderer, FlatWidget, findWidget, flatten, HelperWidget, HelperProp, PropertyCatalogs, StyleSheetIssue, TabRect, TextAnchor, commentOnlyStyleSheet } from './render';
 import {
     COMPOUND_FIELDS, DEFAULT_DIALOG_BUTTONS, EditResult, PropEdit, UiIndex, UiWidget, XmlNode, addItem, applyGeometryEdits, applyPropEdits,
     applyWidgetLayout, changeStackingOrder, compoundPropertyValues, detachableLayout, detachWidgetLayout, diffRange,
@@ -31,6 +31,7 @@ import {
 
 import { isStructuredEditorKind, applyStructuredFieldEdit, applyStructuredValueEdit } from './structuredEditors';
 import { applyFontField } from './textFontEditors';
+import { configuredQmakePath, qmakeFallbackNote } from './toolchain';
 type PageAction = 'appendPage' | 'insertPageBefore' | 'insertPageAfter' | 'deletePage'
     | 'movePageEarlier' | 'movePageLater';
 type PalettePreview = { png: string; width: number; height: number };
@@ -111,6 +112,12 @@ export interface RenderPayload {
     gridSize?: number;
     /** Whether the grid dots are shown */
     showGrid?: boolean;
+    /**
+     * Canvas background from `qtDesigner.canvasColor`; empty follows the editor theme.
+     * The webview keeps it in a CSS custom property, so a saved colour updates the open panel
+     * without a reload and without a frame.
+     */
+    canvasColor?: string;
     /** Font that is actually in effect ("family,size") */
     font?: string;
     /** Whether a global style sheet was applied */
@@ -926,11 +933,10 @@ export class PreviewManager implements vscode.Disposable {
             s.expectedText = undefined;
             s.lastEditKey = undefined;
         }
-
-        if (!fromDesigner && !vscode.workspace.getConfiguration('qtDesigner').get<boolean>('liveUpdate', true)) { return; }
+        if (!fromDesigner && !vscode.workspace.getConfiguration('qtDesigner').get('liveUpdate', true)) { return; }
         if (s.timer) { clearTimeout(s.timer); }
         // A nudge must be visible immediately: every edit resets the debounce timer, so with
-        // 250 ms the picture stays old until the key is released ("the key does nothing").
+        // 250 ms the picture stays old until the key is released.
         const delay = s.fastRender ? 0 : 250;
         s.fastRender = false;
         s.timer = setTimeout(() => {
@@ -961,8 +967,13 @@ export class PreviewManager implements vscode.Disposable {
         if (!this.sessions.size || typeof event?.affectsConfiguration !== 'function') { return; }
         for (const session of this.sessions.values()) {
             if (session.disposed) { continue; }
-            // Scoped per document: only the panels whose effective value really moved.
-            const affected = (key: string) => event.affectsConfiguration(`qtDesigner.${key}`, session.docUri);
+            // The keys are read with the document of this panel, not the active editor: a
+            // multi-root window can have a different value per folder.
+            const scope = session.docUri;
+            const affected = (key: string): boolean => event.affectsConfiguration('qtDesigner.' + key, scope);
+            // Canvas colour and grid are pure webview CSS: one small message to this panel and the
+            // saved value is visible at once - no Qt frame for a dot spacing.
+            this.applyCanvasSettings(session, affected);
             let look = false;
             for (const key of LOOK_SETTINGS) {
                 // The toolbar pick wins over the setting for this panel, there is nothing to apply.
@@ -976,6 +987,38 @@ export class PreviewManager implements vscode.Disposable {
             // force: a saved setting is a user action and not typing - it must not wait out the
             // throttle behind unrelated frames.
             void this.render(session, true, resources).catch(() => undefined);
+        }
+    }
+
+    /**
+     * A saved change of `qtDesigner.canvasColor`, `qtDesigner.showGrid` or `qtDesigner.gridSize`
+     * reaches the open panel the same way a click in the panel toolbar does: one small message to
+     * the webview and the same field of the last payload, so nothing has to be re-rendered -
+     * these three decide no pixel Qt draws, and a frame per dot spacing would be silly. Without
+     * this the user had to close and reopen the tab to see a saved colour or grid.
+     *
+     * A pick in the panel toolbar (`session.showGrid` / `session.gridSize`) outranks the setting,
+     * exactly like the style pick in `onConfigChanged`, so such a panel is left alone.
+     */
+    private applyCanvasSettings(session: Session, affected: (key: string) => boolean): void {
+        const payload = session.lastPayload;
+        if (!payload) { return; }
+        const canvasColor = configuredCanvasColor(session.docUri);
+        if (affected('canvasColor') && payload.canvasColor !== canvasColor) {
+            payload.canvasColor = canvasColor;
+            this.post(session, { type: 'canvasColor', canvasColor });
+        }
+        const cfg = vscode.workspace.getConfiguration('qtDesigner', session.docUri);
+        // A pick in the panel toolbar outranks the setting for this panel: nothing to apply.
+        const showGrid = cfg.get<boolean>('showGrid', true);
+        if (session.showGrid === undefined && affected('showGrid') && payload.showGrid !== showGrid) {
+            payload.showGrid = showGrid;
+            this.post(session, { type: 'gridVisibility', showGrid });
+        }
+        const gridSize = configuredGridSize(cfg);
+        if (session.gridSize === undefined && affected('gridSize') && payload.gridSize !== gridSize) {
+            payload.gridSize = gridSize;
+            this.post(session, { type: 'gridSize', gridSize });
         }
     }
 
@@ -994,10 +1037,15 @@ export class PreviewManager implements vscode.Disposable {
         const style = String(session.previewStyle ?? cfg.get<string>('style', '') ?? '').trim();
         const font = String(cfg.get<string>('font', '') ?? '').trim();
         const issues: StyleSheetIssue[] = [];
-        let qss = String(cfg.get<string>('styleSheet', '') ?? '').trim();
-        // the setting may hold the sheet itself ("QPushButton { color: red; }") instead of a path;
-        // a real path never has a brace in it, so the rule block tells the two apart
-        if (qss && qss.includes('{')) {
+        // The setting holds either an inline style sheet or a path to one. A value that is
+        // nothing but complete comments is a disabled entry: it carries no style sheet, so it
+        // is skipped instead of warning about a file named after the comment.
+        const styleRaw = cfg.get<unknown>('styleSheet', '');
+        let qss = commentOnlyStyleSheet(styleRaw) ? '' : String(cfg.get<string>('styleSheet', '') ?? '').trim();
+        // A path (absolute, a Windows drive, or a name with an extension) is a file to load;
+        // anything else is the style sheet text itself and goes to the helper inline.
+        const isPath = !!qss && (path.isAbsolute(qss) || /^[a-zA-Z]:[\\/]/.test(qss) || /\.\w+$/.test(qss));
+        if (qss && !isPath) {
             // the text itself is checked by the helper, which has the file either way
             qss = this.renderer.inlineStyleSheet(qss) ?? '';
             if (!qss) { issues.push({ code: 'inlineWriteFailed' }); }
@@ -1009,8 +1057,8 @@ export class PreviewManager implements vscode.Disposable {
             if (root) { qss = path.resolve(root, qss); }
         }
         if (qss) {
-            // Cheap check only: the helper reports a real read failure. A path with spaces or
-            // quotes is a path, not a sheet, so it is never treated as a broken style sheet.
+            // The helper cannot say whether a quoted value was meant as a path or as a sheet,
+            // so a missing file is reported here instead of falling back silently.
             let stat: fs.Stats | undefined = undefined;
             try { stat = fs.statSync(qss); } catch { stat = undefined; }
             if (!stat) {
@@ -1209,6 +1257,23 @@ export class PreviewManager implements vscode.Disposable {
             // fail the render - the preview shows them in a strip, the log keeps the last set.
             const styleSheetWarnings = [...lookIssues, ...(out.ok ? out.styleSheetIssues ?? [] : [])]
                 .map(styleSheetWarningText);
+            // Settings only the *running* Qt can judge: a style/palette name it does not
+            // know, and a qmakePath the detection fell back from (silent until now). They
+            // join this same array and strip, so the QSS contract above stays untouched.
+            // The font is deliberately not rejected: Qt substitutes unknown families through
+            // aliases and fontconfig quietly, so only the picture would be honest here.
+            if (out.ok) {
+                styleSheetWarnings.push(...lookSettingWarnings({
+                    // A toolbar pick is validated when it is made; only the plain setting
+                    // can carry a bad name, and the pick must never be complained about.
+                    style: session.previewStyle === undefined ? look.style : undefined,
+                    paletteFrom: look.paletteFrom,
+                    availableStyles: out.availableStyles ?? session.availableStyles,
+                    appliedStyle: out.style,
+                }));
+                const qmakeNote = qmakeFallbackNote(configuredQmakePath(), this.renderer.qmakeInfo);
+                if (qmakeNote) { styleSheetWarnings.push(qmakeNote); }
+            }
             const sheetKey = styleSheetWarnings.join('|');
             if (sheetKey !== session.lastSheetWarnKey) {
                 session.lastSheetWarnKey = sheetKey;
@@ -1220,6 +1285,9 @@ export class PreviewManager implements vscode.Disposable {
             const payload: RenderPayload = {
                 gridSize,
                 showGrid: session.showGrid ?? cfg.get<boolean>('showGrid', true),
+                // The canvas colour is pure CSS for the webview; it rides along so a reloaded
+                // webview and a saved change both land on the same custom property.
+                canvasColor: configuredCanvasColor(session.docUri),
                 fileName: path.basename(doc.fileName),
                 className: rootClassName(root),
                 rootClass: out.ok ? out.root.class : '',
@@ -3914,7 +3982,12 @@ export class PreviewManager implements vscode.Disposable {
             if (!stamp || typeof uri.with !== 'function') { return uri; }
             return uri.with({ query: 'v=' + stamp });
         };
-        const canvas = vscode.workspace.getConfiguration('qtDesigner').get<string>('canvasColor') ?? '';
+        // The color lands in a style attribute of the <body>. A real color never carries
+        // HTML syntax or a semicolon, so this only fences a broken setting out of the
+        // attribute and out of a second CSS declaration; valid values pass through as they are.
+        // Every later change arrives through the render payload (see canvasColor there), so the
+        // webview never has to be reloaded for a saved colour.
+        const canvas = configuredCanvasColor();
         return `<!DOCTYPE html>
 <html lang="zh">
 <head>
@@ -4097,6 +4170,70 @@ function styleSheetWarningText(issue: StyleSheetIssue): string {
         default:
             return detail ? `${issue.code}: ${detail}` : issue.code;
     }
+}
+
+/**
+ * The settings only the *running* Qt can judge: `qtDesigner.style` and `qtDesigner.paletteFrom`
+ * go to QStyleFactory::create(), which answers an unknown name with nothing at all, so the
+ * preview used to keep the platform style and palette in silence. The helper reports its real
+ * QStyleFactory::keys() (`out.availableStyles`), so an unknown name becomes a strip entry
+ * instead of a shrug. Empty means "platform default", the compare is case-insensitive (Qt
+ * reports "Fusion", users type "fusion"), and no catalog (an older helper) means no verdict.
+ * `qtDesigner.font` is deliberately absent: QFont resolves unknown families through aliases
+ * and font substitution, so `catalogs.fonts` is not the set of accepted spellings and a miss
+ * would be a false alarm - the preview honestly shows the resolved family (`out.font`).
+ */
+export function lookSettingWarnings(look: {
+    style?: string;
+    paletteFrom?: string;
+    availableStyles?: string[];
+    appliedStyle?: string;
+}): string[] {
+    const known = look.availableStyles;
+    if (!known || known.length === 0) { return []; }
+    const unknown = (value: string | undefined) => {
+        const name = (value ?? '').trim();
+        return name && !known.some((k) => k.toLowerCase() === name.toLowerCase()) ? name : '';
+    };
+    const out: string[] = [];
+    const style = unknown(look.style);
+    if (style) {
+        out.push(vscode.l10n.t('The style "{0}" is not available with this Qt; the preview uses "{1}".',
+            style, look.appliedStyle ?? ''));
+    }
+    const paletteFrom = unknown(look.paletteFrom);
+    if (paletteFrom) {
+        out.push(vscode.l10n.t('The palette style "{0}" is not available with this Qt, so it was ignored.', paletteFrom));
+    }
+    return out;
+}
+
+/**
+ * `qtDesigner.canvasColor`, trimmed and empty when it is not set. The value comes out of a
+ * hand-typed settings.json, so it may be a number, an object or null: those are "no colour" and
+ * are dropped here instead of being stringified - anything without `.replace()` used to throw
+ * while the panel HTML was built, which left every preview closed.
+ * One reader for both places the colour travels (the initial HTML and the render payload), so
+ * the two can never disagree about what the setting says.
+ */
+function configuredCanvasColor(scope?: vscode.Uri): string {
+    const raw = vscode.workspace.getConfiguration('qtDesigner', scope).get<unknown>('canvasColor');
+    return sanitizeCanvasColor(typeof raw === 'string' ? raw.trim() : '');
+}
+
+/**
+ * qtDesigner.canvasColor goes into the body's style attribute of the panel HTML. HTML
+ * metacharacters leave the attribute alone and a semicolon could open a second declaration;
+ * no CSS color contains either, so every legitimate value passes byte for byte unchanged.
+ * The webview gets this same value: in a CSS custom property an entity is meaningless, but no
+ * real colour carries one, so one sanitizer covers both paths.
+ */
+function sanitizeCanvasColor(value: unknown): string {
+    if (typeof value !== 'string') { return ''; }
+    const entities: Record<string, string> = {
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    };
+    return value.replace(/[&<>"']/g, (c) => entities[c] ?? c).replace(/;/g, '');
 }
 
 /**

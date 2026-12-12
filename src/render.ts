@@ -8,7 +8,7 @@ import * as vscode from 'vscode';
 
 import * as cp from 'child_process';
 
-import { Toolchain, exec, ExecResult } from './toolchain';
+import { QtInfo, Toolchain, exec, ExecResult } from './toolchain';
 import { qrcEntries, UiIndex } from './uiXml';
 
 export interface HelperProp {
@@ -339,7 +339,6 @@ export class Renderer {
     private readonly pendingUiWrites = new Map<string, Promise<void>>();
     private readonly styleResources = new Map<string, { signature: string; files: Promise<string[]> }>();
     private disposed = false;
-
     constructor(
         private readonly toolchain: Toolchain,
         private readonly storageDir: string,
@@ -483,6 +482,7 @@ export class Renderer {
         try { worker.process.kill(); } catch { /* The process has already exited. */ }
     }
 
+    /** Stop every resident renderer. */
     reset(): void {
         for (const worker of this.workers.values()) { this.stopServer(worker); }
     }
@@ -491,6 +491,9 @@ export class Renderer {
         this.disposed = true;
         this.reset();
     }
+
+    /** The qmake of the last successful toolchain check (already probed; runs no command). */
+    get qmakeInfo(): QtInfo | undefined { return this.toolchain.detectedQt; }
 
     /** Keep requests in order within a process, while different looks can render independently. */
     private serverRequest(helper: string, look: RenderLook | undefined, req: Record<string, unknown>,
@@ -560,9 +563,31 @@ export class Renderer {
             const p = path.resolve(uiDir, inc);
             if (fs.existsSync(p) && p.endsWith('.qrc')) { out.push(p); }
         }
-        const extra = vscode.workspace.getConfiguration('qtDesigner').get<string[]>('extraRcc') ?? [];
+        // Read as unknown: a mixed array (numbers, nulls, blanks) must not throw, and every
+        // usable entry is trimmed first - the static check of the same setting does the same.
+        const configured = vscode.workspace.getConfiguration('qtDesigner').get<unknown>('extraRcc');
+        const extra: string[] = [];
+        for (const item of Array.isArray(configured) ? configured : [configured]) {
+            if (typeof item !== 'string') { continue; }
+            const text = item.trim();
+            if (text && !extra.includes(text)) { extra.push(text); }
+        }
+        const isFile = (p: string): boolean => {
+            try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
+        };
+        // An absolute entry stands on its own. It used to be resolved inside the folder loop
+        // only, so a configured .qrc outside every folder - or any absolute one with no folder
+        // open at all - never reached the helper.
+        const relative: string[] = [];
+        for (const e of extra) {
+            if (path.isAbsolute(e)) {
+                if (isFile(e)) { out.push(e); }
+            } else {
+                relative.push(e);
+            }
+        }
         for (const folder of vscode.workspace.workspaceFolders ?? []) {
-            for (const e of extra) {
+            for (const e of relative) {
                 const p = path.resolve(folder.uri.fsPath, e);
                 if (fs.existsSync(p)) { out.push(p); }
             }
@@ -573,8 +598,8 @@ export class Renderer {
     /** Application-wide QSS can use resources that a form does not import itself. */
     private async collectStyleQrc(uiDir: string, qss: string, refresh: boolean): Promise<string[]> {
         const folder = (vscode.workspace.workspaceFolders ?? []).filter(({ uri }) => {
-            const relative = path.relative(uri.fsPath, uiDir);
-            return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+            const relativeTo = path.relative(uri.fsPath, uiDir);
+            return !path.isAbsolute(relativeTo) && relativeTo !== '..' && !relativeTo.startsWith('..' + path.sep);
         }).sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0];
         if (!folder || !vscode.workspace.getConfiguration('qtDesigner', folder.uri)
             .get<boolean>('autoDiscoverStyleResources', false)) { return []; }
@@ -741,4 +766,16 @@ function emptyWidget(): HelperWidget {
         name: '', class: '', geometry: { x: 0, y: 0, w: 0, h: 0 },
         sizeHint: { w: 0, h: 0 }, properties: {},
     };
+}
+
+/**
+ * True when a QSS setting value is nothing but complete C-style comments — a disabled
+ * entry such as a commented-out path to a dark theme. It carries no style sheet, so it
+ * must not be treated as a path (which would warn about, or try to load, a file named
+ * after the comment).
+ */
+export function commentOnlyStyleSheet(value: unknown): boolean {
+    const text = typeof value === 'string' ? value.trim() : '';
+    if (!text.startsWith('/*') || !text.endsWith('*/')) { return false; }
+    return !/\S/.test(text.replace(/\/\*[\s\S]*?\*\//g, ''));
 }

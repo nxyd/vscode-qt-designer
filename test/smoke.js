@@ -3411,6 +3411,96 @@ async function main() {
         check('a duplicated key keeps the last value, like JSON.parse',
             twice?.value === 'second.qss', JSON.stringify(twice));
     }
+    {
+        // Pure checks of the runtime setting-problem reporting. Both functions judge values
+        // that were already probed and run no command - the same contract that keeps the
+        // warning strip honest in the product code.
+        const { lookSettingWarnings } = require('../out/panel.js');
+        const { qmakeFallbackNote } = require('../out/toolchain.js');
+        const known = ['Windows', 'Fusion'];
+        const two = lookSettingWarnings({
+            style: 'NoSuchStyleA', paletteFrom: 'NoSuchStyleB',
+            availableStyles: known, appliedStyle: 'windows',
+        });
+        check('an unknown style and an unknown paletteFrom each report one problem',
+            two.length === 2 && two[0].includes('NoSuchStyleA') && two[0].includes('windows')
+            && two[1].includes('NoSuchStyleB'), JSON.stringify(two));
+        check('known style names are judged case insensitively',
+            lookSettingWarnings({ style: 'fusion', paletteFrom: 'WINDOWS', availableStyles: known }).length === 0);
+        check('an empty style/paletteFrom is the platform default, not a problem',
+            lookSettingWarnings({ style: '', paletteFrom: '   ', availableStyles: known }).length === 0);
+        check('without a real style catalog there is no verdict',
+            lookSettingWarnings({ style: 'NoSuchStyleA', paletteFrom: 'NoSuchStyleB', availableStyles: [] }).length === 0
+            && lookSettingWarnings({ style: 'NoSuchStyleA', availableStyles: undefined }).length === 0);
+        check('no fallback note for a configured qmake that is the one in use',
+            qmakeFallbackNote('', { qmake: '/usr/bin/qmake' }) === undefined
+            && qmakeFallbackNote('/opt/Qt/6.5.3/gcc_64/bin/qmake', { qmake: '/opt/Qt/6.5.3/gcc_64/bin/qmake' }) === undefined);
+        const qnote = qmakeFallbackNote('/no/such/qmake', { qmake: '/usr/bin/qmake', overrideIssue: 'the file does not exist' });
+        check('an unused explicit qmake names both paths and the probe reason',
+            typeof qnote === 'string' && qnote.includes('/no/such/qmake') && qnote.includes('/usr/bin/qmake')
+            && qnote.includes('the file does not exist'), qnote);
+        const qbare = qmakeFallbackNote('/other/bin/qmake', { qmake: '/usr/bin/qmake' });
+        check('a fallback without a recorded reason still names the qmake in use',
+            typeof qbare === 'string' && qbare.includes('/other/bin/qmake') && qbare.includes('/usr/bin/qmake'), qbare);
+        check('nothing detected yet means no note to give',
+            qmakeFallbackNote('/no/such/qmake', undefined) === undefined);
+    }
+
+    {
+        // qtDesigner.style / qtDesigner.paletteFrom at runtime: QStyleFactory ignores an
+        // unknown name in silence, so the preview has to say that the setting did not apply -
+        // and go quiet again once it is repaired. These join the styleSheetWarnings strip the
+        // QSS contract uses; the form must still render, never a render error.
+        const fixture = path.join(storageDir, 'look-settings.ui');
+        fs.writeFileSync(fixture, '<ui version="4.0"><class>Form</class><widget class="QWidget" name="form">'
+            + '<property name="geometry"><rect><x>0</x><y>0</y><width>200</width><height>80</height></rect></property>'
+            + '<widget class="QPushButton" name="btn"><property name="geometry"><rect><x>10</x><y>10</y>'
+            + '<width>120</width><height>40</height></rect></property><property name="text"><string>Go</string></property>'
+            + '</widget></widget></ui>');
+        const lookPanel = await openUi(fixture);
+        const look = () => lookPanel._msgs.findLast((m) => m.type === 'render')?.payload;
+        const lookWarns = (p) => p?.styleSheetWarnings ?? [];
+        const lookDetail = (p) => JSON.stringify({ png: !!p?.png, error: p?.error, style: p?.style,
+            availableStyles: p?.availableStyles, styleSheetWarnings: p?.styleSheetWarnings });
+        // Same rule as the style sheet tests: a change counts as applied only once a *new*
+        // payload object arrived for this panel (renders are throttled and queue-jump).
+        const applyLook = async (key, value) => {
+            config[`qtDesigner.${key}`] = value;
+            const previous = look();
+            await changeSettings(`qtDesigner.${key}`);
+            for (let i = 0; i < 800 && look() === previous; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            return look();
+        };
+        const clean = look();
+        check('clean look settings render without setting problems',
+            !!clean?.png && !clean?.error && lookWarns(clean).length === 0, lookDetail(clean));
+        const badStyle = await applyLook('style', 'NoSuchStyleA');
+        check('an unknown qtDesigner.style is reported and the form still renders',
+            lookWarns(badStyle).some((w) => w.includes('NoSuchStyleA')) && !!badStyle?.png && !badStyle?.error,
+            lookDetail(badStyle));
+        const badBoth = await applyLook('paletteFrom', 'NoSuchStyleB');
+        check('an unknown qtDesigner.paletteFrom joins the style problem',
+            lookWarns(badBoth).some((w) => w.includes('NoSuchStyleB'))
+            && lookWarns(badBoth).some((w) => w.includes('NoSuchStyleA'))
+            && !!badBoth?.png && !badBoth?.error, lookDetail(badBoth));
+        // Recovery: a style the running Qt really has (from its own catalog), then back to the
+        // default palette. An unavailable first style must not block the second from clearing.
+        const real = (badBoth?.availableStyles ?? [])[0] ?? '';
+        check('the helper reports the style catalog it really has', !!real, lookDetail(badBoth));
+        const fixedStyle = await applyLook('style', real);
+        check('a valid style clears its problem and leaves only the palette one',
+            !lookWarns(fixedStyle).some((w) => w.includes('NoSuchStyleA'))
+            && lookWarns(fixedStyle).some((w) => w.includes('NoSuchStyleB')), lookDetail(fixedStyle));
+        const clearedLook = await applyLook('paletteFrom', '');
+        check('clearing paletteFrom restores a clean warning strip',
+            lookWarns(clearedLook).length === 0 && !!clearedLook?.png && !clearedLook?.error, lookDetail(clearedLook));
+        lookPanel.dispose();
+        config['qtDesigner.style'] = '';
+        config['qtDesigner.paletteFrom'] = '';
+    }
+
     let blueResourcePng;
     {
         // Updating an asset without touching its QRC manifest must change the preview on refresh.
@@ -3455,6 +3545,102 @@ async function main() {
             built ? String(rendered?.png === blueResourcePng) : 'no compiled rcc to test with');
         config['qtDesigner.extraRcc'] = [];
         rccPanel.dispose();
+    }
+
+    {
+        // Settings are hand-typed JSON: a wrong type must cost the one value, never the whole
+        // preview. Both helpers read a setting and decide whether to trust it.
+        const renderMod = require('../out/render.js');
+        check('a QSS value that is nothing but comments is not read as a path',
+            renderMod.commentOnlyStyleSheet('/* themes/dark.qss */') === true
+            && renderMod.commentOnlyStyleSheet(' /* a */\n/* b */ ') === true
+            && renderMod.commentOnlyStyleSheet('themes/dark.qss') === false
+            && renderMod.commentOnlyStyleSheet('QPushButton { color: red } /* note */') === false
+            && renderMod.commentOnlyStyleSheet('/* unclosed') === false
+            && renderMod.commentOnlyStyleSheet(42) === false
+            && renderMod.commentOnlyStyleSheet(null) === false);
+        const { configuredQmakePath } = require('../out/toolchain.js');
+        const qmakeWas = config['qtDesigner.qmakePath'];
+        config['qtDesigner.qmakePath'] = '  C:/Qt/bin/qmake.exe  ';
+        const trimmedQmake = configuredQmakePath();
+        config['qtDesigner.qmakePath'] = 42;
+        const junkQmake = configuredQmakePath();
+        config['qtDesigner.qmakePath'] = '   ';
+        const blankQmake = configuredQmakePath();
+        if (qmakeWas === undefined) { delete config['qtDesigner.qmakePath']; }
+        else { config['qtDesigner.qmakePath'] = qmakeWas; }
+        check('qtDesigner.qmakePath is trimmed, a non-string or blank counts as unset',
+            trimmedQmake === 'C:/Qt/bin/qmake.exe' && junkQmake === undefined && blankQmake === undefined,
+            `${trimmedQmake} / ${String(junkQmake)} / ${String(blankQmake)}`);
+    }
+
+    {
+        // A canvas colour typed as a number used to throw while the panel HTML was built and left
+        // every preview closed; a commented-out style sheet was hunted as a file. Both settings
+        // now travel to the open panel without a frame when they are saved.
+        const fixture = path.join(storageDir, 'saved-settings.ui');
+        fs.writeFileSync(fixture, '<ui version="4.0"><class>Form</class><widget class="QWidget" name="form">'
+            + '<property name="geometry"><rect><x>0</x><y>0</y><width>40</width><height>20</height></rect>'
+            + '</property></widget></ui>');
+        const canvasWas = config['qtDesigner.canvasColor'];
+        const sheetWas = config['qtDesigner.styleSheet'];
+        config['qtDesigner.canvasColor'] = 42;
+        config['qtDesigner.styleSheet'] = '/* themes/dark.qss */';
+        const savedPanel = await openUi(fixture);
+        const frame = savedPanel._msgs.findLast((m) => m.type === 'render')?.payload;
+        check('a non-string canvas colour and a commented-out style sheet still open the preview',
+            !!frame?.png && !frame?.error && frame?.canvasColor === ''
+            && !(frame?.styleSheetWarnings ?? []).some((w) => String(w).includes('dark.qss')),
+            `${String(frame?.error)} ${JSON.stringify(frame?.styleSheetWarnings)}`);
+        const frames = savedPanel._msgs.filter((m) => m.type === 'render').length;
+        config['qtDesigner.canvasColor'] = ' #123456 ';
+        await changeSettings('qtDesigner.canvasColor');
+        const recolored = savedPanel._msgs.findLast((m) => m.type === 'canvasColor');
+        config['qtDesigner.showGrid'] = false;
+        await changeSettings('qtDesigner.showGrid');
+        const hiddenGrid = savedPanel._msgs.findLast((m) => m.type === 'gridVisibility');
+        check('a saved canvas colour and grid setting reach the open panel without another frame',
+            recolored?.canvasColor === '#123456' && hiddenGrid?.showGrid === false
+            && savedPanel._msgs.filter((m) => m.type === 'render').length === frames,
+            JSON.stringify({ recolored: recolored?.canvasColor, hiddenGrid: hiddenGrid?.showGrid, frames }));
+        savedPanel.dispose();
+        if (canvasWas === undefined) { delete config['qtDesigner.canvasColor']; }
+        else { config['qtDesigner.canvasColor'] = canvasWas; }
+        if (sheetWas === undefined) { delete config['qtDesigner.styleSheet']; }
+        else { config['qtDesigner.styleSheet'] = sheetWas; }
+        delete config['qtDesigner.showGrid'];
+    }
+
+    {
+        // qtDesigner.extraRcc is typed by hand as well: junk entries must not stop a render, and
+        // an absolute manifest is a manifest - it used to be looked up inside the workspace
+        // folders only, so this one (storageDir is outside test/fixtures) never reached the helper.
+        const outside = path.join(storageDir, 'outside');
+        fs.mkdirSync(outside, { recursive: true });
+        const manifest = path.join(outside, 'outside.qrc');
+        fs.writeFileSync(manifest, '<RCC><qresource prefix="/audit"><file>pixel.ppm</file></qresource></RCC>');
+        fs.writeFileSync(path.join(outside, 'pixel.ppm'),
+            'P3\n2 2\n255\n' + Array(4).fill('0 0 255').join('\n') + '\n');
+        const fixture = path.join(storageDir, 'extra-rcc-absolute.ui');
+        fs.writeFileSync(fixture, '<ui version="4.0"><class>Form</class><widget class="QLabel" name="form">'
+            + '<property name="pixmap"><pixmap>:/audit/pixel.ppm</pixmap></property></widget></ui>');
+        const extraWas = config['qtDesigner.extraRcc'];
+        config['qtDesigner.extraRcc'] = [42, null, '   ', {}];
+        const junkPanel = await openUi(fixture);
+        const junkFrame = junkPanel._msgs.findLast((m) => m.type === 'render')?.payload;
+        junkPanel.dispose();
+        config['qtDesigner.extraRcc'] = [42, null, '   ', manifest, manifest];
+        const mixedPanel = await openUi(fixture);
+        const mixedFrame = mixedPanel._msgs.findLast((m) => m.type === 'render')?.payload;
+        mixedPanel.dispose();
+        if (extraWas === undefined) { delete config['qtDesigner.extraRcc']; }
+        else { config['qtDesigner.extraRcc'] = extraWas; }
+        check('a mixed qtDesigner.extraRcc list renders, its absolute entry arrives from outside the folder',
+            !!junkFrame?.png && !junkFrame?.error && !!mixedFrame?.png && !mixedFrame?.error
+            // The strict half only means something when rcc really produced the blue frame above.
+            && (!blueResourcePng
+                || (mixedFrame?.png === blueResourcePng && junkFrame?.png !== mixedFrame?.png)),
+            JSON.stringify({ junk: String(junkFrame?.error), mixed: String(mixedFrame?.error) }));
     }
 
     await require('./inspector-roundtrip')({ openUi, storageDir, docTexts });

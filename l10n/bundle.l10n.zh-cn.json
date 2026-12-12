@@ -696,5 +696,13 @@
   "Unknown colour name: {0}": "未知的颜色名：{0}",
   "Unknown colour function: {0}": "未知的颜色函数：{0}",
   "This is not a colour: {0}": "不是颜色值：{0}",
-  "The widget selector {0} starts with a digit and can prevent Qt from parsing the style sheet. Use a class name such as QCheckBox": "控件选择器 {0} 以数字开头，可能导致 Qt 无法解析整个样式表。请使用 QCheckBox 这样的类名。"
+  "The widget selector {0} starts with a digit and can prevent Qt from parsing the style sheet. Use a class name such as QCheckBox": "控件选择器 {0} 以数字开头，可能导致 Qt 无法解析整个样式表。请使用 QCheckBox 这样的类名。",
+  "the file does not exist": "文件不存在",
+  "\"qmake -query\" failed (exit {0})": "执行 qmake -query 失败（退出码 {0}）",
+  "Qt {0} is too old, Qt 5 or 6 is required": "Qt {0} 版本过低，需要 Qt 5 或 Qt 6",
+  "The configured \"qtDesigner.qmakePath\" ({0}) could not be used: {1}": "无法使用 qtDesigner.qmakePath 指定的路径（{0}）：{1}",
+  "qtDesigner.qmakePath \"{0}\" could not be used ({1}); the preview runs with \"{2}\".": "无法使用 qtDesigner.qmakePath 指定的 \"{0}\"（{1}）；预览改用 \"{2}\"。",
+  "qtDesigner.qmakePath \"{0}\" was not used; the preview runs with \"{1}\".": "预览未使用 qtDesigner.qmakePath 指定的 \"{0}\"，而是使用 \"{1}\"。",
+  "The style \"{0}\" is not available with this Qt; the preview uses \"{1}\".": "当前 Qt 套件不支持样式 \"{0}\"；预览使用 \"{1}\"。",
+  "The palette style \"{0}\" is not available with this Qt, so it was ignored.": "当前 Qt 套件不支持调色板样式 \"{0}\"，已忽略此设置。"
 }

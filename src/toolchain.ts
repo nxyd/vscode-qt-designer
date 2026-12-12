@@ -72,6 +72,13 @@ export interface QtInfo {
     uitoolsLib?: string;
     /** Qt 4 (or older) qmake binaries that were found and rejected. */
     skipped: string[];
+    /**
+     * Why the qmake from "qtDesigner.qmakePath" is *not* the one detected, straight from the
+     * probe that already ran (no extra command is executed for diagnostics). Undefined when
+     * the configured qmake is in use or none was configured; the auto-discovery fallback
+     * itself stays.
+     */
+    overrideIssue?: string;
 }
 
 /** Oldest Qt the renderer can be built against; Qt 4 is EOL and laid out differently. */
@@ -158,6 +165,8 @@ function pickMakeTool(spec: string): string {
 export async function detectQt(qmakeOverride?: string): Promise<QtInfo> {
     const tried: string[] = [];
     const skipped: string[] = [];
+    /** Why the configured qmake (qtDesigner.qmakePath) was dropped, from its own probe. */
+    let overrideIssue: string | undefined;
     const candidates: string[] = [];
     if (qmakeOverride) { candidates.push(qmakeOverride); }
     const fromPath = which('qmake') ?? which('qmake6') ?? which('qmake-qt6') ?? which('qmake-qt5');
@@ -166,9 +175,18 @@ export async function detectQt(qmakeOverride?: string): Promise<QtInfo> {
 
     for (const qmake of candidates) {
         tried.push(qmake);
-        if (!exists(qmake)) { continue; }
+        // The configured qmake is the first candidate; remember why its own probe failed so
+        // the fallback can say so out loud instead of running another kit in silence.
+        const isOverride = !!qmakeOverride && qmake === qmakeOverride;
+        if (!exists(qmake)) {
+            if (isOverride) { overrideIssue = vscode.l10n.t('the file does not exist'); }
+            continue;
+        }
         const query = await exec(qmake, ['-query']);
-        if (query.code !== 0) { continue; }
+        if (query.code !== 0) {
+            if (isOverride) { overrideIssue = vscode.l10n.t('"qmake -query" failed (exit {0})', query.code); }
+            continue;
+        }
         const fields = new Map<string, string>();
         for (const line of query.stdout.split(/\r?\n/)) {
             const split = line.indexOf(':');
@@ -180,6 +198,7 @@ export async function detectQt(qmakeOverride?: string): Promise<QtInfo> {
         // renderer cannot be built against it. Skip it instead of letting a stale Qt 4
         // qmake shadow a working Qt 5/6 on a machine that has both.
         if (!(major >= MIN_QT_MAJOR)) {
+            if (isOverride) { overrideIssue = vscode.l10n.t('Qt {0} is too old, Qt 5 or 6 is required', version || '(unknown)'); }
             skipped.push(`${version || '(unknown)'} — ${qmake}`);
             continue;
         }
@@ -204,13 +223,53 @@ export async function detectQt(qmakeOverride?: string): Promise<QtInfo> {
             skipped,
         };
         Object.assign(info, findUiTools(info));
+        if (qmakeOverride && qmake !== qmakeOverride && overrideIssue) { info.overrideIssue = overrideIssue; }
         return info;
     }
     const reason = skipped.length
         ? vscode.l10n.t('Qt 4.x is not supported. Install Qt 5 or 6 and set "qtDesigner.qmakePath" to its qmake.')
             + '\n  ' + skipped.join('\n  ')
         : vscode.l10n.t('qmake was not found. Set "qtDesigner.qmakePath" in the settings, or add the Qt bin directory to PATH.');
-    throw new Error(reason + '\n' + vscode.l10n.t('Tried:') + ' ' + (tried.join('\n') || '(none)'));
+    // No usable kit at all: keep the original error, but name the configured qmake and the
+    // reason its own probe failed - the path the user typed is the first thing to check.
+    const overrideNote = qmakeOverride && overrideIssue
+        ? vscode.l10n.t('The configured "qtDesigner.qmakePath" ({0}) could not be used: {1}', qmakeOverride, overrideIssue)
+        + '\n'
+        : '';
+    throw new Error(overrideNote + reason + '\n' + vscode.l10n.t('Tried:') + ' ' + (tried.join('\n') || '(none)'));
+}
+
+/**
+ * The setting "qtDesigner.qmakePath" names a qmake but the detection runs another one (the
+ * auto-discovery fallback this file has always had). Returns the sentence for the preview's
+ * setting-problems strip; undefined when there is nothing to report. Pure: it judges values
+ * that were already probed and never runs a command.
+ */
+export function qmakeFallbackNote(configured: string | undefined,
+    used: { qmake: string; overrideIssue?: string } | undefined): string | undefined {
+    const want = (configured ?? '').trim();
+    if (!want || !used) { return undefined; }
+    const norm = (p: string) => {
+        const abs = path.resolve(p);
+        return process.platform === 'win32' ? abs.toLowerCase() : abs;
+    };
+    if (norm(want) === norm(used.qmake)) { return undefined; }
+    return used.overrideIssue
+        ? vscode.l10n.t('qtDesigner.qmakePath "{0}" could not be used ({1}); the preview runs with "{2}".',
+            want, used.overrideIssue, used.qmake)
+        : vscode.l10n.t('qtDesigner.qmakePath "{0}" was not used; the preview runs with "{1}".',
+            want, used.qmake);
+}
+
+/**
+ * `qtDesigner.qmakePath` as both the toolchain and the preview's setting-problems strip read
+ * it, so the two cannot disagree. A non-string (a number or null slipped into settings.json)
+ * is ignored instead of crashing on `.trim()`, and blanks are treated as "not set".
+ */
+export function configuredQmakePath(): string | undefined {
+    const raw = vscode.workspace.getConfiguration('qtDesigner').get<unknown>('qmakePath');
+    if (typeof raw !== 'string') { return undefined; }
+    return raw.trim() || undefined;
 }
 
 /** Locate QtUiTools (the module that provides QUiLoader). */
@@ -269,6 +328,9 @@ export class Toolchain {
     constructor(private readonly context: vscode.ExtensionContext,
         private readonly log: vscode.OutputChannel) { }
 
+    /** Qt of the last successful ensure(); undefined while nothing has been detected yet. */
+    get detectedQt(): QtInfo | undefined { return this.cached?.qt; }
+
     private get helperSrcDir(): string {
         return path.join(this.context.extensionPath, 'helper');
     }
@@ -292,7 +354,7 @@ export class Toolchain {
 
     /** Make sure the renderer is available; the first call builds it (about 5-20 s). */
     async ensure(force = false): Promise<BuildResult> {
-        const qmake = vscode.workspace.getConfiguration('qtDesigner').get<string>('qmakePath') || undefined;
+        const qmake = configuredQmakePath();
         if (this.building) {
             if (!force && qmake === this.configuredQmake) { return this.building; }
             await this.building.catch(() => undefined);
@@ -308,6 +370,12 @@ export class Toolchain {
     private async doEnsure(qmake: string | undefined, force: boolean): Promise<BuildResult> {
         const qt = await detectQt(qmake);
         this.log.appendLine(`[toolchain] qmake=${qt.qmake} Qt=${qt.version} make=${qt.makeTool}`);
+        if (qmake && qt.qmake !== qmake) {
+            // Auto-discovery silently ran another kit ever since: keep the fallback, say so.
+            this.log.appendLine(`[toolchain] configured qtDesigner.qmakePath "${qmake}" is not in use`
+                + (qt.overrideIssue ? ` (${qt.overrideIssue})` : '')
+                + `, using ${qt.qmake} (Qt ${qt.version}) instead`);
+        }
         if (qt.skipped.length) {
             this.log.appendLine(`[toolchain] skipped (Qt < ${MIN_QT_MAJOR}): ${qt.skipped.join(', ')}`);
         }

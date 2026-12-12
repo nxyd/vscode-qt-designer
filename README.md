@@ -110,7 +110,9 @@ The preview toolbar changes the style, grid visibility, and grid spacing for the
 
 **Choose Resource…** first lists images from the form's `.qrc` includes and configured preview resources. Select **Search other workspace resources…** to scan the workspace folder. Identical resource paths show their source `.qrc`; choosing an image adds its bundle to the form if needed. Browsing or cancelling does not edit the form.
 
-Use **Qt Designer: Refresh** to reload the form and its resources.
+VS Code checks setting types and ranges. Qt Designer also marks invalid setting values in `settings.json` and shows Qt-dependent problems in the preview, such as an unavailable style or a configured `qmake` that could not be used. Leave `qtDesigner.qmakePath` empty to detect Qt automatically.
+
+Open previews update when you save changes to the style sheet and other preview appearance settings. Use **Qt Designer: Refresh** to reload the form and its resources manually.
 
 ## Preview scope
 
