@@ -3,7 +3,7 @@
  * instead of opening a separate WebviewPanel.
  *
  * Registered with priority: "default", so a .ui file opens here by default;
- * use "Qt Designer: Open in Text Editor" to edit the raw XML.
+ * use "Open in Text Editor" to edit the raw XML.
  */
 import * as vscode from 'vscode';
 

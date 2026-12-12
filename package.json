@@ -77,13 +77,15 @@
         "icon": "$(new-file)"
       },
       {
-        "command": "qtui.previewToSide",
+        "command": "qtui.openDesigner",
         "title": "%command.openDesigner%",
+        "category": "%category%",
         "icon": "$(open-preview)"
       },
       {
         "command": "qtui.openText",
         "title": "%command.openText%",
+        "category": "%category%",
         "icon": "$(code)"
       },
       {
@@ -97,18 +99,6 @@
         "title": "%command.openResources%"
       },
       {
-        "command": "qtui.undo",
-        "title": "%command.undo%",
-        "category": "%category%",
-        "icon": "$(discard)"
-      },
-      {
-        "command": "qtui.redo",
-        "title": "%command.redo%",
-        "category": "%category%",
-        "icon": "$(redo)"
-      },
-      {
         "command": "qtui.selectAll",
         "title": "%command.selectAll%",
         "category": "%category%",
@@ -120,60 +110,33 @@
         "category": "%category%"
       },
       {
-        "command": "qtui.rebuildHelper",
-        "title": "%command.rebuildHelper%",
+        "command": "qtui.rebuildRenderer",
+        "title": "%command.rebuildRenderer%",
         "category": "%category%"
       }
     ],
     "menus": {
-      "editor/title": [
-        {
-          "command": "qtui.openText",
-          "when": "activeCustomEditorId == qtui.editor",
-          "group": "navigation"
-        },
-        {
-          "command": "qtui.undo",
-          "when": "activeCustomEditorId == qtui.editor",
-          "group": "navigation@1"
-        },
-        {
-          "command": "qtui.redo",
-          "when": "activeCustomEditorId == qtui.editor",
-          "group": "navigation@2"
-        }
-      ],
       "editor/context": [
-        {
-          "command": "qtui.previewToSide",
-          "when": "resourceExtname == .ui",
-          "group": "qtui@1"
-        },
-        {
-          "command": "qtui.openText",
-          "when": "resourceExtname == .ui",
-          "group": "qtui@2"
-        }
-      ],
-      "explorer/context": [
-        {
-          "command": "qtui.createForm",
-          "group": "qtui@0"
-        },
-        {
-          "command": "qtui.previewToSide",
-          "when": "resourceExtname == .ui",
-          "group": "qtui@1"
-        },
         {
           "command": "qtui.openResources",
           "when": "resourceExtname == .qrc",
           "group": "qtui@1"
         }
       ],
+      "explorer/context": [
+        {
+          "command": "qtui.createForm",
+          "group": "qtui@1"
+        },
+        {
+          "command": "qtui.openResources",
+          "when": "resourceExtname == .qrc",
+          "group": "qtui@2"
+        }
+      ],
       "commandPalette": [
         {
-          "command": "qtui.previewToSide",
+          "command": "qtui.openDesigner",
           "when": "resourceExtname == .ui"
         },
         {
@@ -187,11 +150,6 @@
       ]
     },
     "keybindings": [
-      {
-        "command": "qtui.previewToSide",
-        "key": "ctrl+shift+v",
-        "when": "resourceExtname == .ui"
-      },
       {
         "command": "qtui.selectAll",
         "key": "ctrl+a",

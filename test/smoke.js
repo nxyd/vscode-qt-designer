@@ -334,10 +334,10 @@ async function main() {
 
     extension.activate(context);
     check('extension activated', true);
-    check('preview command registered', typeof commands['qtui.previewToSide'] === 'function');
+    check('open designer command registered', typeof commands['qtui.openDesigner'] === 'function');
     check('refresh command registered', typeof commands['qtui.refresh'] === 'function');
 
-    // trigger "open preview (to the side)"
+    // open the designer for the sample form
     await openUi(sampleUi);
 
     const render = messages.find((m) => m.type === 'render');
@@ -414,18 +414,31 @@ async function main() {
         check('the custom editor is called UI Editor',
             tr(pkg.contributes.customEditors[0].displayName) === 'UI Editor',
             tr(pkg.contributes.customEditors[0].displayName));
-        // commands may either use the category or carry the prefix in the title
-        check('every command is prefixed with Qt Designer',
-            pkg.contributes.commands.every((c) => tr(c.category) === 'Qt Designer'
-                || /^Qt Designer: /.test(tr(c.title))),
+        // Native menus never render a category, so a command that appears in one carries its
+        // context in the title; everything else takes the prefix from the category.
+        const menuCommandIds = new Set(['editor/context', 'explorer/context']
+            .flatMap((menu) => (pkg.contributes.menus[menu] || []).map((entry) => entry.command)));
+        const menuCommands = pkg.contributes.commands.filter((c) => menuCommandIds.has(c.command));
+        const trZh = (v) => String(v).replace(/%([^%]+)%/g,
+            (m, k) => (nlsZh[k] !== undefined ? nlsZh[k] : m));
+        check('context-menu commands name Qt in the title and take no category',
+            menuCommands.length === 2 && menuCommands.every((c) => /Qt/.test(tr(c.title))
+                && /Qt/.test(trZh(c.title)) && !c.category),
+            JSON.stringify(menuCommands.map((c) => tr(c.title) + '|' + trZh(c.title) + '|' + (c.category || ''))));
+        check('every other command takes its prefix from the category, not from the title',
+            pkg.contributes.commands.filter((c) => !menuCommandIds.has(c.command))
+                .every((c) => tr(c.category) === 'Qt Designer' && !/^Qt Designer: /.test(tr(c.title))),
             JSON.stringify(pkg.contributes.commands.map((c) => tr(c.category) + '|' + tr(c.title))));
-        const contextCommands = [...pkg.contributes.menus['editor/context'], ...pkg.contributes.menus['explorer/context']]
-            .map(({ command }) => pkg.contributes.commands.find((c) => c.command === command));
-        check('both languages use exactly one Qt Designer prefix on context commands', contextCommands.every((c) => {
-            const key = c?.title.slice(1, -1);
-            const onePrefix = (label) => /^Qt Designer: (?!Qt Designer: )/.test(label);
-            return c && !c.category && onePrefix(nls[key]) && onePrefix(nlsZh[key]);
-        }));
+        // no custom title-bar buttons: switching editors is the built-in editor picker's job
+        check('no custom title-bar buttons are contributed',
+            (pkg.contributes.menus['editor/title'] || []).length === 0,
+            JSON.stringify(pkg.contributes.menus['editor/title']));
+        check('undo and redo are not contributed commands any more',
+            !pkg.contributes.commands.some((c) => /^qtui\.(undo|redo)$/.test(c.command)),
+            JSON.stringify(pkg.contributes.commands.map((c) => c.command)));
+        check('the canvas has no undo/redo buttons and no Ctrl+Shift+V keybinding',
+            !panel.webview.html.includes('id="undo"') && !panel.webview.html.includes('id="redo"')
+            && !(pkg.contributes.keybindings || []).some((k) => k.key === 'ctrl+shift+v'));
         // the arrow-key nudge entry point is only reachable through keybindings
         check('the internal nudge command is hidden from the palette',
             (pkg.contributes.menus.commandPalette || [])
@@ -1410,6 +1423,12 @@ async function main() {
     }
     check('the top bar offers a style dropdown and a grid toggle',
         panel.webview.html.includes('id="previewStyle"') && panel.webview.html.includes('id="gridToggle"'));
+    const headerIcons = [...panel.webview.html.matchAll(/<button\b[^>]*id="(?:fit|refresh)"[^>]*>([\s\S]*?)<\/button>/g)];
+    check('the fit and refresh buttons are icons that keep their tooltip and accessible name',
+        headerIcons.length === 2 && headerIcons.every((m) => /aria-label="[^"]/.test(m[0])
+            && /title="[^"]/.test(m[0]) && /<svg\b/.test(m[0])
+            && m[1].replace(/<svg\b[\s\S]*?<\/svg>/g, '').replace(/<[^>]*>/g, '').trim() === ''),
+        `${headerIcons.length} buttons`);
     const peerPath = path.join(storageDir, 'toolbar-peer.ui');
     fs.copyFileSync(sampleUi, peerPath);
     const peerPanel = await openUi(peerPath);
@@ -3972,7 +3991,7 @@ async function main() {
 
     await require('./inspector-roundtrip')({ openUi, storageDir, docTexts });
     const beforeBuilds = logs.filter((entry) => entry.includes('[toolchain] build finished')).length;
-    await commands['qtui.rebuildHelper']();
+    await commands['qtui.rebuildRenderer']();
     check('rebuild runs the native compiler even when there is already a built helper',
         logs.filter((entry) => entry.includes('[toolchain] build finished')).length === beforeBuilds + 1);
 

@@ -146,7 +146,9 @@ body {
     margin-left: 0;
 }
 
-#bar #gridToggle {
+#bar #gridToggle,
+#bar #fit,
+#bar #refresh {
     padding: 0 5px;
 }
 

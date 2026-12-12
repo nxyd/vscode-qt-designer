@@ -113,7 +113,7 @@ function buildDom() {
         'bar', 'title', 'meta', 'alignBar', 'selCount', 'viewport', 'stage', 'shot',
         'dragLayer', 'nudgeLayer', 'hotspots', 'guides', 'markers', 'band', 'tree', 'props', 'propFor', 'hud',
         'error', 'status', 'zoomLabel', 'rulerH', 'rulerV', 'coords', 'pageCtl', 'textAlign',
-        'zoomIn', 'zoomOut', 'fit', 'refresh', 'treeExpand', 'treeCollapse', 'undo', 'redo',
+        'zoomIn', 'zoomOut', 'fit', 'refresh', 'treeExpand', 'treeCollapse',
         'gridToggle', 'previewStyle', 'layoutTools',
     ];
     for (const id of need) { ids[id] = new El(id === 'rulerH' || id === 'rulerV' ? 'canvas' : 'div'); }

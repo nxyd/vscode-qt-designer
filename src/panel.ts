@@ -866,17 +866,6 @@ export class PreviewManager implements vscode.Disposable {
         if (session) { this.post(session, { type: 'selectAll' }); }
     }
 
-    /** Undo: prefer the focused preview panel, then the panel of the active editor */
-    async undoActive(): Promise<void> {
-        const s = this.activeSession();
-        if (s) { await this.enqueue(s, () => this.undo(s)); }
-    }
-
-    async redoActive(): Promise<void> {
-        const s = this.activeSession();
-        if (s) { await this.enqueue(s, () => this.redo(s)); }
-    }
-
     /**
      * Arrow-key nudge. Goes through "command + keybinding (activeWebviewPanelId)" so it does
      * not depend on the webview iframe having keyboard focus.
@@ -4481,14 +4470,12 @@ ${INSPECTOR_WEBVIEW.styles.map(f => `<link rel="stylesheet" href="${media(f)}">`
       <select id="previewStyle" aria-label="${vscode.l10n.t('Qt preview style')}" disabled><option value="">${vscode.l10n.t('System default')}</option></select>
     </label>
     <button id="paletteToggle" aria-controls="palette" aria-expanded="true">${vscode.l10n.t('Widget box')}</button>
-    <button id="openResources">${vscode.l10n.t('Resource Editor…')}</button>
-    <button id="undo" aria-label="${vscode.l10n.t('Undo')}" title="${vscode.l10n.t('Undo (Ctrl+Z)')}">↶</button>
-    <button id="redo" aria-label="${vscode.l10n.t('Redo')}" title="${vscode.l10n.t('Redo (Ctrl+Shift+Z)')}">↷</button>
+    <button id="openResources">${vscode.l10n.t('Edit Qt Resources…')}</button>
     <button id="zoomOut" aria-label="${vscode.l10n.t('Zoom out')}" title="${vscode.l10n.t('Zoom out')}">−</button>
     <span id="zoomLabel" class="zoom">100%</span>
     <button id="zoomIn" aria-label="${vscode.l10n.t('Zoom in')}" title="${vscode.l10n.t('Zoom in')}">+</button>
-    <button id="fit" title="${vscode.l10n.t('Fit to window')}">${vscode.l10n.t('Fit')}</button>
-    <button id="refresh" title="${vscode.l10n.t('Re-render')}">${vscode.l10n.t('Refresh')}</button>
+    <button id="fit" type="button" aria-label="${vscode.l10n.t('Fit to window')}" title="${vscode.l10n.t('Fit to window')}">${toolbarIcon('M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10')}</button>
+    <button id="refresh" type="button" aria-label="${vscode.l10n.t('Re-render')}" title="${vscode.l10n.t('Re-render')}">${toolbarIcon('M13.66 10a6 6 0 1 1-1.41-6.24L15.33 6.67M15.33 2.67v4h-4')}</button>
   </header>
   <div id="alignBar">
     <span id="selCount" class="sel-count">${vscode.l10n.t('Nothing selected')}</span>

@@ -3998,12 +3998,6 @@
     document.getElementById('refresh').addEventListener('click', () => {
         vscode.postMessage({ type: 'refresh' });
     });
-    document.getElementById('undo').addEventListener('click', () => {
-        vscode.postMessage({ type: 'undo' });
-    });
-    document.getElementById('redo').addEventListener('click', () => {
-        vscode.postMessage({ type: 'redo' });
-    });
     document.getElementById('treeExpand').addEventListener('click', () => {
         if (!state.treeModel) { return; }
         state.treeTouched = true;

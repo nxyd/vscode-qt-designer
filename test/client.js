@@ -123,7 +123,7 @@ function buildDom() {
         'bar', 'title', 'meta', 'alignBar', 'selCount', 'viewport', 'stage', 'shot',
         'dragLayer', 'nudgeLayer', 'nativeHover', 'hotspots', 'layoutDecorations', 'guides', 'markers', 'band', 'tree', 'props', 'propFor', 'hud',
         'error', 'status', 'zoomLabel', 'rulerH', 'rulerV', 'coords', 'pageCtl', 'textAlign',
-        'zoomIn', 'zoomOut', 'fit', 'refresh', 'treeExpand', 'treeCollapse', 'undo', 'redo',
+        'zoomIn', 'zoomOut', 'fit', 'refresh', 'treeExpand', 'treeCollapse',
         'gridToggle', 'previewStyle', 'layoutTools',
     ];
     for (const id of need) { ids[id] = new El(id === 'rulerH' || id === 'rulerV' ? 'canvas' : 'div'); }
@@ -875,12 +875,6 @@ posted.length = 0;
 dispatchWindow('keydown', { key: 'y', ctrlKey: true, shiftKey: false, target: body, preventDefault() { } });
 ok('Ctrl+Y → redo', posted.some((m) => m.type === 'redo'));
 
-posted.length = 0;
-ids.undo.dispatch('click', {});
-ok('the toolbar undo button sends undo', posted.some((m) => m.type === 'undo'));
-posted.length = 0;
-ids.redo.dispatch('click', {});
-ok('the toolbar redo button sends redo', posted.some((m) => m.type === 'redo'));
 
 posted.length = 0;
 dispatchWindow('keydown', { key: 'ArrowRight', target: body, preventDefault() { } });

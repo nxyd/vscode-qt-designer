@@ -69,7 +69,7 @@ export function activate(context: vscode.ExtensionContext): void {
         return uri;
     };
 
-    const openPreview = async (arg?: vscode.Uri): Promise<void> => {
+    const openDesigner = async (arg?: vscode.Uri): Promise<void> => {
         const uri = targetUri(arg);
         if (!uri) { return; }
         if (!(await prepareToolchain())) { return; }
@@ -79,7 +79,7 @@ export function activate(context: vscode.ExtensionContext): void {
     context.subscriptions.push(
         vscode.commands.registerCommand('qtui.createForm', (uri?: vscode.Uri) =>
             createForm(uri, QtUiEditorProvider.viewType)),
-        vscode.commands.registerCommand('qtui.previewToSide', (uri?: vscode.Uri) => openPreview(uri)),
+        vscode.commands.registerCommand('qtui.openDesigner', (uri?: vscode.Uri) => openDesigner(uri)),
         vscode.commands.registerCommand('qtui.openText', async (arg?: vscode.Uri) => {
             const uri = targetUri(arg);
             if (!uri) { return; }
@@ -91,8 +91,6 @@ export function activate(context: vscode.ExtensionContext): void {
             manager?.openResources(uri ?? (/\.qrc$/i.test(vscode.window.activeTextEditor?.document.uri.fsPath ?? '')
                 ? vscode.window.activeTextEditor?.document.uri : undefined))),
         vscode.commands.registerCommand('qtui.selectAll', () => manager?.selectAllActive()),
-        vscode.commands.registerCommand('qtui.undo', () => manager?.undoActive()),
-        vscode.commands.registerCommand('qtui.redo', () => manager?.redoActive()),
         // Arrow-key nudge: called by a keybinding with args, no webview focus needed
         vscode.commands.registerCommand('qtui.nudge', (arg?: { dx?: number; dy?: number }) => {
             const dx = Number(arg?.dx ?? 0);
@@ -100,7 +98,7 @@ export function activate(context: vscode.ExtensionContext): void {
             if (!dx && !dy) { return undefined; }
             return manager?.nudgeActive(dx, dy);
         }),
-        vscode.commands.registerCommand('qtui.rebuildHelper', async () => {
+        vscode.commands.registerCommand('qtui.rebuildRenderer', async () => {
             try {
                 await vscode.window.withProgress(
                     {

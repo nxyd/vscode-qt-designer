@@ -90,9 +90,9 @@ With **Remote SSH**, install Qt and the build tools on the remote host and set `
 
 ### Open or create a form
 
-Open a `.ui` file with **Open With… → UI Editor**. To start from scratch, right-click a folder in Explorer, choose **Qt Designer: New Form**, then pick a main window, dialog, or widget and set its dimensions.
+Open a `.ui` file with **Open With… → UI Editor**. To start from scratch, right-click a folder in Explorer, choose **New Qt Form…**, then pick a main window, dialog, or widget and set its dimensions.
 
-Use **Open in Text Editor** to edit the XML directly. On the canvas, use the arrow keys to move free-positioned controls by the grid step, hold `Shift` for one-pixel steps, and use `Ctrl+A` or `Cmd+A` to select visible controls.
+Use the editor picker in the title bar (**UI Editor ⌄**) or **Qt Designer: Open in Text Editor** in the command palette to edit the XML directly. On the canvas, use the arrow keys to move free-positioned controls by the grid step, hold `Shift` for one-pixel steps, and use `Ctrl+A` or `Cmd+A` to select visible controls.
 
 ## Preview settings
 
@@ -110,7 +110,7 @@ The preview toolbar changes the style, grid visibility, and grid spacing for the
 
 **Choose Resource…** first lists images from the form's `.qrc` includes and configured preview resources. Select **Search other workspace resources…** to scan the workspace folder. Identical resource paths show their source `.qrc`; choosing an image adds its bundle to the form if needed. Browsing or cancelling does not edit the form.
 
-Open **Resource Editor…** from the form toolbar, the command palette, or a `.qrc` file's context menu. Create or open a collection, manage prefix and language groups, add or remove files in batches, edit aliases, and copy `:/…` paths. Use **Add Form Reference** or **Remove Form Reference…** to change only the current form. Removing entries does not delete files on disk. Renaming or removing paths can break references in other files; the editor reports matches in open `.ui` and `.qss` documents, but does not rewrite them. Saving the `.qrc` refreshes affected previews.
+Choose **Edit Qt Resources…** from the form toolbar, the command palette, or a `.qrc` file's context menu. Create or open a collection, manage prefix and language groups, add or remove files in batches, edit aliases, and copy `:/…` paths. Use **Add Form Reference** or **Remove Form Reference…** to change only the current form. Removing entries does not delete files on disk. Renaming or removing paths can break references in other files; the editor reports matches in open `.ui` and `.qss` documents, but does not rewrite them. Saving the `.qrc` refreshes affected previews.
 
 VS Code checks setting types and ranges. Qt Designer also marks invalid setting values in `settings.json` and shows Qt-dependent problems in the preview, such as an unavailable style or a configured `qmake` that could not be used. Leave `qtDesigner.qmakePath` empty to detect Qt automatically.
 
