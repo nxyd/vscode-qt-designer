@@ -561,8 +561,13 @@ export class Renderer {
         finally { this.pendingUiWrites.delete(file); }
     }
 
-    /** Collect the .qrc files the .ui references (relative to it) plus the extra ones from the settings. */
-    private collectQrc(uiDir: string, includes: string[]): string[] {
+    /**
+     * Collect the .qrc files the .ui references (relative to it) plus the extra ones from the
+     * settings. `scope` is the folder the setting is read from and the folder a relative entry
+     * belongs to - the same scope imagePicker and the settings.json diagnostics use, so all three
+     * agree about which file a relative entry names.
+     */
+    private collectQrc(uiDir: string, includes: string[], scope?: vscode.Uri): string[] {
         const out: string[] = [];
         for (const inc of includes) {
             const p = path.resolve(uiDir, inc);
@@ -570,7 +575,7 @@ export class Renderer {
         }
         // Read as unknown: a mixed array (numbers, nulls, blanks) must not throw, and every
         // usable entry is trimmed first - the static check of the same setting does the same.
-        const configured = vscode.workspace.getConfiguration('qtDesigner').get<unknown>('extraRcc');
+        const configured = vscode.workspace.getConfiguration('qtDesigner', scope).get<unknown>('extraRcc');
         const extra: string[] = [];
         for (const item of Array.isArray(configured) ? configured : [configured]) {
             if (typeof item !== 'string') { continue; }
@@ -580,22 +585,26 @@ export class Renderer {
         const isFile = (p: string): boolean => {
             try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
         };
-        // An absolute entry stands on its own. It used to be resolved inside the folder loop
-        // only, so a configured .qrc outside every folder - or any absolute one with no folder
-        // open at all - never reached the helper.
-        const relative: string[] = [];
+        // The folder a relative entry belongs to. A document outside every folder (or a host that
+        // cannot answer getWorkspaceFolder) falls back to the only folder of the window; with
+        // several folders nothing is guessed, exactly like the settings.json diagnostics resolve a
+        // relative path (baseDirectory in styleSheetSettings.ts).
+        const folders = vscode.workspace.workspaceFolders ?? [];
+        const base = scope ?? (folders.length === 1 ? folders[0].uri : undefined);
         for (const e of extra) {
+            // An absolute entry stands on its own: it belongs to no folder, is used as it is and
+            // only has to be a real file. (It used to be resolved inside the folder loop, so an
+            // absolute .qrc outside every folder never reached the helper.)
             if (path.isAbsolute(e)) {
                 if (isFile(e)) { out.push(e); }
-            } else {
-                relative.push(e);
+                continue;
             }
-        }
-        for (const folder of vscode.workspace.workspaceFolders ?? []) {
-            for (const e of relative) {
-                const p = path.resolve(folder.uri.fsPath, e);
-                if (fs.existsSync(p)) { out.push(p); }
-            }
+            // A relative entry belongs to the folder the setting was read from. Resolving it
+            // against every folder of the window picked up the file of another project in a
+            // multi root window.
+            if (!base) { continue; }
+            const p = path.resolve(base.fsPath, e);
+            if (isFile(p)) { out.push(p); }
         }
         return [...new Set(out)];
     }
@@ -662,7 +671,10 @@ export class Renderer {
         const started = Date.now();
         const build = await this.toolchain.ensure();
 
-        const linkedQrcs = this.collectQrc(uiDir, index.qrcIncludes);
+        // The folder that owns the .ui is the scope of the resource settings, like everywhere else.
+        // Optional call: a minimal host stub may not offer getWorkspaceFolder at all.
+        const folder = vscode.workspace.getWorkspaceFolder?.(vscode.Uri.file(uiDir));
+        const linkedQrcs = this.collectQrc(uiDir, index.qrcIncludes, folder?.uri);
         const styleQrcs = look?.qss ? await this.collectStyleQrc(uiDir, look.qss, !!opts?.refreshResources) : [];
         const qrcs = new Set([...linkedQrcs, ...styleQrcs]);
         const rccs: string[] = [];

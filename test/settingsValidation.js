@@ -379,6 +379,10 @@ try {
     }
     assert.equal(properties['qtDesigner.extraRcc'].type, 'array');
     assert.equal(properties['qtDesigner.extraRcc'].items.type, 'string');
+    // The renderer reads extraRcc with the folder of the .ui as scope (render.ts collectQrc), so the
+    // manifest has to declare the same scope - otherwise VS Code only ever hands out the value of
+    // the window and a per-folder entry is silently ignored.
+    assert.equal(properties['qtDesigner.extraRcc'].scope, 'resource');
 
     const en = JSON.parse(fs.readFileSync(path.join(root, 'l10n', 'bundle.l10n.json'), 'utf8'));
     const zh = JSON.parse(fs.readFileSync(path.join(root, 'l10n', 'bundle.l10n.zh-cn.json'), 'utf8'));

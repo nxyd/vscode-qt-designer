@@ -289,6 +289,7 @@
             "type": "string"
           },
           "default": [],
+          "scope": "resource",
           "description": "%config.extraRcc.description%"
         },
         "qtDesigner.canvasColor": {
