@@ -663,5 +663,19 @@
   "{0} is outside the range of {1}": "{0} is outside the range of {1}",
   "{0} is outside the range of {1} ({2} to {3})": "{0} is outside the range of {1} ({2} to {3})",
   "Enter a number for {0}": "Enter a number for {0}",
-  "Unsupported numeric type {0}": "Unsupported numeric type {0}"
+  "Unsupported numeric type {0}": "Unsupported numeric type {0}",
+  "Global style sheet problems": "Global style sheet problems",
+  "Global style sheet problems ({0})": "Global style sheet problems ({0})",
+  "Style sheet file not found: {0}": "Style sheet file not found: {0}",
+  "The style sheet path is not a file: {0}": "The style sheet path is not a file: {0}",
+  "The style sheet file could not be read: {0}": "The style sheet file could not be read: {0}",
+  "The style sheet text could not be written to a temporary file, so it was not applied": "The style sheet text could not be written to a temporary file, so it was not applied",
+  "The whole style sheet is wrapped in quotes, Qt ignores it. Paste the text without the outer quotes of setStyleSheet(\"...\")": "The whole style sheet is wrapped in quotes, Qt ignores it. Paste the text without the outer quotes of setStyleSheet(\"...\")",
+  "The style sheet looks like C++ code (setStyleSheet(...)), paste only the sheet text": "The style sheet looks like C++ code (setStyleSheet(...)), paste only the sheet text",
+  "The style sheet has a rule that is never closed with }": "The style sheet has a rule that is never closed with }",
+  "The style sheet has a } without a matching {": "The style sheet has a } without a matching {",
+  "The style sheet has an unclosed url(": "The style sheet has an unclosed url(",
+  "Qt reported a style sheet problem: {0}": "Qt reported a style sheet problem: {0}",
+  "Qt Designer setting problems": "Qt Designer setting problems",
+  "Qt Designer setting problems ({0})": "Qt Designer setting problems ({0})"
 }

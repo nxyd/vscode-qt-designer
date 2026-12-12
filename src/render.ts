@@ -119,6 +119,16 @@ export interface PropertyCatalogs {
     locales?: import('./cursorLocale').LocaleCatalog;
 }
 
+/**
+ * One problem of the global style sheet setting. The native helper reports a code, the
+ * extension turns it into a localized message; `detail` carries the path or the text Qt
+ * printed for the sheet. Codes are stable strings, see styleSheetWarningText() in panel.ts.
+ */
+export interface StyleSheetIssue {
+    code: string;
+    detail?: string;
+}
+
 export interface RenderOutput {
     /** Cached once per native kit; never part of the canvas payload. */
     catalogs?: PropertyCatalogs;
@@ -139,6 +149,12 @@ export interface RenderOutput {
     font?: string;
     /** Whether a global style sheet was applied */
     styleSheet?: boolean;
+    /**
+     * Problems of the global style sheet setting (missing file, pasted C++ wrapper, broken
+     * structure, a message Qt itself printed). The preview still renders: they are shown in
+     * the warning strip, never as a render error.
+     */
+    styleSheetIssues?: StyleSheetIssue[];
     root: HelperWidget;
     customWidgets: Record<string, string>;
     elapsedMs: number;
@@ -381,6 +397,8 @@ export class Renderer {
      * helper only ever opens a file, so the text is written out and named after its content hash.
      * Editing the setting therefore produces a new path, and a resident renderer keyed on the old
      * one is replaced exactly as it would be when a real .qss file is saved.
+     * The text is never rewritten: the helper checks it (styleSheetDiagnostics in
+     * qtui-render.cpp) and reports problems, so the preview renders exactly what the setting says.
      */
     inlineStyleSheet(css: string): string | undefined {
         const dir = path.join(this.storageDir, 'tmp');
@@ -391,12 +409,6 @@ export class Renderer {
                 fs.mkdirSync(dir, { recursive: true });
                 fs.writeFileSync(file, css, 'utf8');
                 this.log.appendLine(`[look] inline style sheet written to ${file}`);
-                // Qt's parser drops the whole sheet when a rule block is quoted, the usual result
-                // of copying a setStyleSheet("..." "...") concatenation out of C++ code.
-                if (/["'][^"'\n]*\{/.test(css)) {
-                    this.log.appendLine('[look] the style sheet has quotes before a { - Qt will '
-                        + 'report "Could not parse stylesheet" and ignore the whole sheet');
-                }
             }
             this.pruneTmp(dir);
             return file;

@@ -552,6 +552,177 @@ static QVector<TypeStyleRule> independentStyleRules(const QString &css)
     return rules;
 }
 
+// ------------------------------------------------ global style sheet diagnostics
+
+struct StyleSheetIssue {
+    QString code;
+    QString detail;
+};
+
+// Qt prints a broken style sheet through qWarning while it parses it. The resident renderer
+// serves several requests over one stderr stream, so a line cannot be attributed to a frame;
+// the messages are collected here instead and travel back with the request result.
+static QStringList g_styleSheetMessages;
+
+static bool isStyleSheetMessage(const QString &message)
+{
+    static const QRegularExpression relevant(
+        QStringLiteral(R"((?i)style\s*sheet|stylesheet|could not parse|unknown property)"));
+    return relevant.match(message).hasMatch();
+}
+
+/**
+ * Parse the sheet with the real Qt parser inside a hidden probe widget. Setting the
+ * application sheet makes Qt wrap the application style, so polishing the probe runs the
+ * style sheet proxy and the sheet is really parsed. Nothing is painted and the previous
+ * application sheet is restored, so the preview itself is not affected.
+ */
+static QStringList probeStyleSheetMessages(const QString &css)
+{
+    QStringList messages;
+    if (css.trimmed().isEmpty())
+        return messages;
+    const QString previous = qApp->styleSheet();
+    const QtMessageHandler previousHandler = qInstallMessageHandler(
+        [](QtMsgType type, const QMessageLogContext &, const QString &message) {
+            if (type == QtWarningMsg || type == QtCriticalMsg)
+                g_styleSheetMessages << message;
+        });
+    g_styleSheetMessages.clear();
+    {
+        QWidget probe;
+        qApp->setStyleSheet(css);
+        probe.ensurePolished();
+        probe.style()->polish(&probe);
+    }
+    qInstallMessageHandler(previousHandler);
+    qApp->setStyleSheet(previous);
+    for (const QString &raw : g_styleSheetMessages) {
+        const QString text = raw.trimmed();
+        if (text.isEmpty() || !isStyleSheetMessage(text) || messages.contains(text))
+            continue;
+        messages << (text.size() > 300 ? text.left(300) + QStringLiteral("...") : text);
+        if (messages.size() >= 4)
+            break;
+    }
+    g_styleSheetMessages.clear();
+    return messages;
+}
+
+/**
+ * Conservative structure check of the global sheet. Only what clearly makes Qt drop rules is
+ * reported: a whole-sheet quote wrapper (the argument of a pasted setStyleSheet("...")), a
+ * pasted C++ call, unbalanced braces and an unclosed url(. Quotes that belong to a value
+ * (url(":/x.png"), font-family: "Arial") are never touched, and a valid rule that simply
+ * matches no widget is not a problem.
+ */
+static QVector<StyleSheetIssue> styleSheetStructureIssues(const QString &css)
+{
+    QVector<StyleSheetIssue> issues;
+    const QString text = css.trimmed();
+    if (text.isEmpty())
+        return issues;
+
+    const QChar first = text.at(0);
+    if ((first == QLatin1Char('"') || first == QLatin1Char('\'')) && text.size() >= 2
+        && text.at(text.size() - 1) == first)
+        issues.append({QStringLiteral("quotedWrapper"), QString()});
+    // A pasted C++ call, but only where one can really start: at the beginning of the sheet
+    // (leading comments allowed) and with an optional receiver such as qApp-> / ui->button->.
+    // The same words inside a comment or a value stay text.
+    static const QRegularExpression leadingComment(QStringLiteral(R"(\A(?:\s+|/\*[\s\S]*?\*/)*)"));
+    const QString head = text.mid(leadingComment.match(text).capturedEnd());
+    static const QRegularExpression call(QStringLiteral(
+        R"(\A(?:[A-Za-z_]\w*(?:::\w+)?\s*(?:\([^()]*\)\s*)?(?:->|\.)\s*)*setStyleSheet\s*\()"));
+    if (call.match(head).hasMatch())
+        issues.append({QStringLiteral("setStyleSheetCall"), QString()});
+
+    // Comments and quoted values are masked in one pass: a "/*" inside a string must not eat the
+    // real braces after it, and a brace inside either of them is text, not structure.
+    static const QRegularExpression literals(QStringLiteral(
+        R"(/\*[\s\S]*?\*/|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')"));
+    QString scan;
+    scan.reserve(text.size());
+    int copied = 0;
+    for (auto it = literals.globalMatch(text); it.hasNext();) {
+        const auto match = it.next();
+        scan += text.mid(copied, match.capturedStart() - copied);
+        scan += QLatin1Char(' ');
+        copied = match.capturedEnd();
+    }
+    scan += text.mid(copied);
+    int depth = 0;
+    bool unexpected = false;
+    for (const QChar c : scan) {
+        if (c == QLatin1Char('{'))
+            ++depth;
+        else if (c == QLatin1Char('}')) {
+            if (depth == 0)
+                unexpected = true;
+            else
+                --depth;
+        }
+    }
+    if (unexpected)
+        issues.append({QStringLiteral("unexpectedBrace"), QString()});
+    if (depth > 0)
+        issues.append({QStringLiteral("unclosedBrace"), QString()});
+
+    static const QRegularExpression urlOpen(QStringLiteral(R"(url\(\s*)"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    for (int at = 0;;) {
+        const auto match = urlOpen.match(scan, at);
+        if (!match.hasMatch())
+            break;
+        int i = match.capturedEnd();
+        int level = 1;
+        bool closed = false;
+        for (; i < scan.size(); ++i) {
+            const QChar c = scan.at(i);
+            if (c == QLatin1Char('('))
+                ++level;
+            else if (c == QLatin1Char(')') && --level == 0) {
+                closed = true;
+                ++i;
+                break;
+            } else if (c == QLatin1Char('}'))
+                break;
+        }
+        if (!closed) {
+            issues.append({QStringLiteral("unclosedUrl"), QString()});
+            break;
+        }
+        at = i;
+    }
+    return issues;
+}
+
+/**
+ * Issues of the global style sheet setting, as JSON for the extension (it localizes them).
+ * Computed once per process: a resident renderer is keyed on the sheet content, so a changed
+ * sheet is a different process, and none of the results depend on per-frame state - resource
+ * registration only affects painting, never the parse, so nothing is cached across frames
+ * that a resource change could make stale.
+ */
+static QJsonArray styleSheetDiagnostics(const QString &css, const QString &unreadablePath)
+{
+    QJsonArray out;
+    auto add = [&out](const QString &code, const QString &detail) {
+        QJsonObject issue;
+        issue[QStringLiteral("code")] = code;
+        if (!detail.isEmpty())
+            issue[QStringLiteral("detail")] = detail;
+        out.append(issue);
+    };
+    if (!unreadablePath.isEmpty())
+        add(QStringLiteral("readFailed"), unreadablePath);
+    for (const StyleSheetIssue &issue : styleSheetStructureIssues(css))
+        add(issue.code, issue.detail);
+    for (const QString &message : probeStyleSheetMessages(css))
+        add(QStringLiteral("qtParseError"), message);
+    return out;
+}
+
 template <typename Layout>
 static void applyLayoutNumbers(Layout *layout, const QString &values, void (Layout::*setter)(int, int))
 {
@@ -1585,11 +1756,17 @@ int main(int argc, char **argv)
             QApplication::setFont(QFont(fam, pt > 0 ? pt : 0));
     }
     QString styleSheet;
+    QString styleSheetUnreadable;
     if (!qssPath.isEmpty()) {
         QFile qssFile(qssPath);
         if (qssFile.open(QIODevice::ReadOnly))
             styleSheet = QString::fromUtf8(qssFile.readAll());
+        else
+            styleSheetUnreadable = qssPath;
     }
+    // Diagnostics of the global sheet, computed once: the resident renderer is keyed on the
+    // sheet content and nothing here depends on a single frame, so no frame pays for a probe.
+    const QJsonArray styleSheetIssues = styleSheetDiagnostics(styleSheet, styleSheetUnreadable);
     const auto scopedStyleRules = independentStyleRules(styleSheet);
 
     auto fail = [](int code, const QString &msg) {
@@ -1851,6 +2028,8 @@ int main(int argc, char **argv)
     out[QStringLiteral("font")] = QApplication::font().family()
         + QLatin1Char(',') + QString::number(QApplication::font().pointSize());
     out[QStringLiteral("styleSheet")] = !styleSheet.isEmpty();
+    if (!styleSheetIssues.isEmpty())
+        out[QStringLiteral("styleSheetIssues")] = styleSheetIssues;
     out[QStringLiteral("platform")] = QGuiApplication::platformName();
     QJsonArray rcc;
     for (const QString &r : resources.loaded)

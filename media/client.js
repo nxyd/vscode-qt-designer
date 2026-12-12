@@ -42,6 +42,10 @@
         propFor: document.getElementById('propFor'),
         hud: document.getElementById('hud'),
         error: document.getElementById('error'),
+        sheetWarnings: document.getElementById('sheetWarnings'),
+        sheetWarningsToggle: document.getElementById('sheetWarningsToggle'),
+        sheetWarningsTitle: document.getElementById('sheetWarningsTitle'),
+        sheetWarningsBody: document.getElementById('sheetWarningsBody'),
         status: document.getElementById('status'),
         rulerH: document.getElementById('rulerH'),
         rulerV: document.getElementById('rulerV'),
@@ -141,6 +145,10 @@
         bandHover: [],
         /** Signature of that set, no repaint when it did not change */
         bandHoverSig: null,
+        /** Text of the style sheet warning strip; empty means the strip is hidden */
+        sheetWarningsKey: '',
+        /** Whether the user expanded the style sheet warning details */
+        sheetWarningsOpen: false,
         /** Whether the restored state has been applied to the first frame */
     };
     const MIN_SEL = { hdistribute: 3, vdistribute: 3 };
@@ -355,6 +363,9 @@
 
         el.title.textContent = payload.fileName || 'Qt Designer';
         updateRenderMeta(payload);
+        // Before the error branch: a failed frame carries no warnings and must clear the strip
+        // instead of leaving the message of an older, working frame behind.
+        syncStyleSheetWarnings(payload);
 
         if (payload.error) {
             el.stage.hidden = true;
@@ -3793,6 +3804,49 @@
         if (el.gridToggle) { el.gridToggle.setAttribute('aria-pressed', String(visible)); }
     }
 
+    /**
+     * Problems of the global style sheet setting (missing file, pasted C++ wrapper, broken
+     * structure, a message Qt printed). They never block the preview: the strip stays collapsed
+     * and only lists plain text. A frame without warnings clears it, so nothing stale survives
+     * after the setting is fixed.
+     */
+    function syncStyleSheetWarnings(payload) {
+        if (!el.sheetWarnings) { return; }
+        const list = Array.isArray(payload && payload.styleSheetWarnings)
+            ? payload.styleSheetWarnings.filter((w) => typeof w === 'string' && w.trim() !== '')
+            : [];
+        if (!list.length) {
+            if (state.sheetWarningsKey || state.sheetWarningsOpen) {
+                state.sheetWarningsKey = '';
+                if (el.sheetWarningsTitle) { el.sheetWarningsTitle.textContent = ''; }
+                if (el.sheetWarningsBody) { el.sheetWarningsBody.textContent = ''; }
+                setSheetWarningsOpen(false);
+            }
+            el.sheetWarnings.hidden = true;
+            return;
+        }
+        const key = list.join('\n');
+        if (key !== state.sheetWarningsKey) {
+            state.sheetWarningsKey = key;
+            if (el.sheetWarningsTitle) {
+                el.sheetWarningsTitle.textContent = l10n('Qt Designer setting problems ({0})', list.length);
+            }
+            if (el.sheetWarningsBody) { el.sheetWarningsBody.textContent = list.join('\n'); }
+        }
+        el.sheetWarnings.hidden = false;
+    }
+
+    function setSheetWarningsOpen(open) {
+        state.sheetWarningsOpen = !!open;
+        if (el.sheetWarningsToggle) {
+            el.sheetWarningsToggle.setAttribute('aria-expanded', String(state.sheetWarningsOpen));
+        }
+        if (el.sheetWarningsBody) { el.sheetWarningsBody.hidden = !state.sheetWarningsOpen; }
+        if (el.sheetWarnings && el.sheetWarnings.classList) {
+            el.sheetWarnings.classList.toggle('open', state.sheetWarningsOpen);
+        }
+    }
+
     function syncStylePicker(configured = '', available) {
         if (!el.previewStyle) { return; }
         if (Array.isArray(available)) {
@@ -3822,6 +3876,11 @@
         el.gridToggle.addEventListener('click', () => {
             showGrid(!state.showGrid);
             vscode.postMessage({ type: 'setGridVisibility', visible: state.showGrid });
+        });
+    }
+    if (el.sheetWarningsToggle) {
+        el.sheetWarningsToggle.addEventListener('click', () => {
+            setSheetWarningsOpen(!state.sheetWarningsOpen);
         });
     }
     if (el.previewStyle) {

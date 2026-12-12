@@ -63,6 +63,8 @@ const Uri = {
 const docTexts = new Map();
 const changeListeners = [];
 const saveListeners = [];
+/** Handlers the extension registered for saved settings (qtDesigner.* look changes) */
+const configChangeListeners = [];
 const dirtyFiles = new Set();
 
 /** (line, character) to offset; the stub has no TextDocument.offsetAt */
@@ -201,6 +203,7 @@ const vscodeStub = {
         onDidChangeTextDocument: (cb) => { changeListeners.push(cb); return { dispose() { } }; },
         onDidSaveTextDocument: (cb) => { saveListeners.push(cb); return { dispose() { } }; },
         onDidCloseTextDocument: () => ({ dispose() { } }),
+        onDidChangeConfiguration: (cb) => { configChangeListeners.push(cb); return { dispose() { } }; },
         openTextDocument: async (uri) => makeDoc(uri),
         applyEdit: async (edit) => {
             for (const op of edit.ops || []) {
@@ -297,6 +300,19 @@ function check(name, cond, detail) {
         failures++;
         console.log(`  ✗ ${name}${detail ? ' — ' + detail : ''}`);
     }
+}
+
+/**
+ * Save settings the way VS Code does: the new values are already in `config`, this only fires
+ * the event every handler registered for. `affectsConfiguration` keeps the real semantics: a
+ * section matches a changed key when it is that key, one of its parents or one of its children.
+ */
+async function changeSettings(...keys) {
+    const event = {
+        affectsConfiguration: (section) => keys.some((key) => key === section
+            || key.startsWith(section + '.') || section.startsWith(key + '.')),
+    };
+    for (const notify of configChangeListeners) { await notify(event); }
 }
 
 async function main() {
@@ -3065,18 +3081,33 @@ async function main() {
         const stylePanel = await openUi(fixture);
         const image = () => stylePanel._msgs.findLast((m) => m.type === 'render')?.payload.png;
         const withoutResources = image();
+        const sheetPayload = () => stylePanel._msgs.findLast((m) => m.type === 'render')?.payload;
+        const sheetWarnings = (p) => p?.styleSheetWarnings ?? [];
+        // A quoted QSS resource url is legal Qt QSS: the preview has to be a real, non-empty
+        // image and the payload may not complain about the sheet (the pixel swap below shows Qt
+        // really read the quoted url, so an empty warning list here is a meaningful assertion).
+        const cleanQss = (p) => !!p?.png && !p?.error
+            && (p.warnings ?? []).length === 0 && sheetWarnings(p).length === 0;
+        const qssDetail = (p) => JSON.stringify({ png: !!p?.png, error: p?.error,
+            warnings: p?.warnings, styleSheetWarnings: p?.styleSheetWarnings });
+        check('the preview stays a non-empty image while the quoted url cannot resolve yet',
+            !!withoutResources && !sheetPayload()?.error, qssDetail(sheetPayload()));
         check('QSS does not scan the workspace by default', workspaceScans === 0);
         config['qtDesigner.extraRcc'] = ['app-resources.qrc'];
         await stylePanel._receive({ type: 'refresh' });
         const explicitlyLoaded = image();
         check('explicit QSS resources render without any workspace scan', !!explicitlyLoaded
             && explicitlyLoaded !== withoutResources && workspaceScans === 0);
+        check('a resolved quoted QSS resource url draws without warnings',
+            cleanQss(sheetPayload()) && sheetPayload().png === explicitlyLoaded, qssDetail(sheetPayload()));
         config['qtDesigner.extraRcc'] = [];
         config['qtDesigner.autoDiscoverStyleResources'] = true;
         await stylePanel._receive({ type: 'refresh' });
         const first = image();
         check('global QSS loads an extensionless Qt resource even when the form imports no QRC',
             !!first && !!withoutResources && first !== withoutResources);
+        check('the discovered QSS preview is a non-empty image with no warnings',
+            cleanQss(sheetPayload()) && sheetPayload().png === first, qssDetail(sheetPayload()));
         const checkBox = stylePanel._msgs.findLast((m) => m.type === 'render')?.payload.widgets.find((w) => w.name === 'check');
         if (checkBox) { await stylePanel._receive({ type: 'select', path: checkBox.path }); }
         const sheet = stylePanel._msgs.findLast((m) => m.type === 'select')?.payload.props.find((row) => row.name === 'styleSheet');
@@ -3085,6 +3116,8 @@ async function main() {
         fs.writeFileSync(picture, orangeIndicator, 'base64');
         await stylePanel._receive({ type: 'refresh' });
         check('QSS indicator pixels update when the discovered resource changes', !!image() && image() !== first);
+        check('the swapped-in resource keeps the quoted url warning-free',
+            cleanQss(sheetPayload()) && sheetPayload().png === image(), qssDetail(sheetPayload()));
         check('automatic style resources do not edit the form', !docTexts.has(fixture));
         config['qtDesigner.autoDiscoverStyleResources'] = false;
         const scansAfterQss = workspaceScans;
@@ -3215,6 +3248,144 @@ async function main() {
         config['qtDesigner.styleSheet'] = '';
         vscodeStub.workspace.workspaceFolders = folders;
         delete vscodeStub.workspace.findFiles;
+    }
+
+    {
+        // Global qtDesigner.styleSheet diagnostics: a bad setting has to be reported in the render
+        // payload (payload.styleSheetWarnings) and must never stop the form from being drawn.
+        const fixture = path.join(storageDir, 'global-stylesheet.ui');
+        fs.writeFileSync(fixture, '<ui version="4.0"><class>Form</class><widget class="QWidget" name="form">'
+            + '<widget class="QCheckBox" name="check"><property name="geometry"><rect><x>10</x><y>10</y>'
+            + '<width>150</width><height>40</height></rect></property></widget></widget></ui>');
+        const missingQss = path.join(storageDir, 'no-such-theme.qss');
+        const diagPanel = await openUi(fixture);
+        const diag = () => diagPanel._msgs.findLast((m) => m.type === 'render')?.payload;
+        const warns = (p) => p?.styleSheetWarnings ?? [];
+        const diagDetail = (p) => JSON.stringify({ png: !!p?.png, error: p?.error,
+            styleSheetWarnings: p?.styleSheetWarnings });
+        // The extension subscribes to configuration events, so *saving the settings* is enough
+        // here - no explicit refresh message and no reopening the designer. Renders are still
+        // throttled and a frame can be queued behind a render in flight, so a change counts as
+        // applied only once a *new* payload object arrived for this panel.
+        const applySheet = async (value) => {
+            config['qtDesigner.styleSheet'] = value;
+            const previous = diag();
+            await changeSettings('qtDesigner.styleSheet');
+            for (let i = 0; i < 800 && diag() === previous; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            return diag();
+        };
+        const baseline = diag();
+        check('a form with no global style sheet renders clean',
+            !!baseline?.png && !baseline?.error && warns(baseline).length === 0, diagDetail(baseline));
+        // An unreadable .qss (here: a path that does not exist) has to be reported, and the form
+        // is still drawn exactly as if no sheet had been configured.
+        const missing = await applySheet(missingQss);
+        check('a missing global .qss is reported as a style sheet warning',
+            warns(missing).length > 0, diagDetail(missing));
+        check('a missing global .qss still renders the form',
+            !!missing?.png && !missing?.error, diagDetail(missing));
+        // The supported form of the setting is the rule block itself; a background is asserted
+        // rather than a text colour so a real pixel change is required.
+        const bare = 'QCheckBox { background: #ff00ff; }';
+        const themed = await applySheet(bare);
+        check('a bare inline QCheckBox rule changes the background pixels',
+            !!themed?.png && themed.png !== baseline?.png, diagDetail(themed));
+        check('a bare inline QCheckBox rule raises no style sheet warning',
+            warns(themed).length === 0, diagDetail(themed));
+        // The usual paste accident: the sheet text still carries its literal outer double quotes.
+        // Qt drops the whole sheet, so the preview stays at the baseline and has to say why.
+        const quoted = await applySheet('"' + bare + '"');
+        check('a style sheet wrapped in literal quotes is reported',
+            warns(quoted).length > 0, diagDetail(quoted));
+        check('a wholly quoted style sheet leaves the preview at the baseline',
+            !!quoted?.png && !quoted?.error && quoted.png === baseline?.png, diagDetail(quoted));
+        // An unclosed rule block is the same class of mistake: reported, preview still produced.
+        const broken = await applySheet('QCheckBox { background: #00ff00;');
+        check('an unclosed style sheet block is reported', warns(broken).length > 0, diagDetail(broken));
+        check('an unclosed style sheet block still renders', !!broken?.png && !broken?.error, diagDetail(broken));
+        // Repairing the text clears the complaint, and so does clearing the setting.
+        const repaired = await applySheet(bare);
+        check('closing the rule block clears the style sheet warning',
+            warns(repaired).length === 0 && repaired?.png === themed?.png, diagDetail(repaired));
+        const cleared = await applySheet('');
+        check('clearing the global style sheet clears the warning and the styling',
+            warns(cleared).length === 0 && cleared?.png === baseline?.png && !cleared?.error, diagDetail(cleared));
+        // ---- the saved setting itself has to reach an open preview: no reopen, no reload ----
+        const sheetHtml = diagPanel.webview.html;
+        const restyled = await applySheet(bare);
+        check('a saved qtDesigner.styleSheet restyles the open preview without a reopen',
+            !!restyled?.png && restyled.png === themed?.png && warns(restyled).length === 0,
+            diagDetail(restyled));
+        check('applying a saved setting does not reload the preview webview',
+            diagPanel.webview.html === sheetHtml);
+        // An unrelated setting has to leave every preview alone: each frame costs a Qt process.
+        const untouched = diag();
+        await changeSettings('editor.tabSize');
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        check('a setting outside qtDesigner does not repaint the preview',
+            diag() === untouched, diagDetail(untouched));
+        // A style picked in the panel toolbar outranks qtDesigner.style: saving that setting may
+        // neither reset the pick nor spend a frame that could not look any different.
+        await diagPanel._receive({ type: 'setPreviewStyle', style: '' });
+        const overridden = diag();
+        config['qtDesigner.style'] = 'fusion';
+        await changeSettings('qtDesigner.style');
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        check('qtDesigner.style neither resets the toolbar style nor repaints that panel',
+            diag() === overridden && overridden?.configuredStyle === '', diagDetail(overridden));
+        config['qtDesigner.style'] = '';
+        // A second designer that happens to be open follows the very same saved change. It is a
+        // different form (its own XML and its own picture, so its frames can never be confused
+        // with the first one's) and it starts unstyled: the sheet is cleared in the settings
+        // *without* an event, so its first frame is the clean form.
+        const peerFixture = path.join(storageDir, 'global-stylesheet-peer.ui');
+        fs.writeFileSync(peerFixture, '<ui version="4.0"><class>PeerForm</class><widget class="QWidget" name="PeerForm">'
+            + '<property name="geometry"><rect><x>0</x><y>0</y><width>220</width><height>90</height></rect></property>'
+            + '<widget class="QCheckBox" name="otherCheck"><property name="geometry"><rect><x>20</x><y>20</y>'
+            + '<width>180</width><height>60</height></rect></property></widget></widget></ui>');
+        config['qtDesigner.styleSheet'] = '';
+        const peer = await openUi(peerFixture);
+        const peerPng = () => peer._msgs.findLast((m) => m.type === 'render')?.payload?.png;
+        // A fresh panel can answer its open sequence with more than one frame, so the baseline is
+        // taken after the peer settled - otherwise the second frame of the open itself would look
+        // like the repaint this check waits for.
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        const peerClean = peerPng();
+        const localBefore = diag();
+        // A third sheet: now *both* panels have to move - the peer away from its clean frame, the
+        // first panel away from the magenta one. Pixels are the condition, not "a new payload
+        // arrived": a frame that was already in flight before the change counts as new as well,
+        // and that is exactly what made this check flaky for two designers on the same XML.
+        const green = 'QCheckBox { background: #00ff00; }';
+        config['qtDesigner.styleSheet'] = green;
+        await changeSettings('qtDesigner.styleSheet');
+        for (let i = 0; i < 800 && (peerPng() === peerClean || diag()?.png === themed?.png); i++) {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        const peerThemed = peer._msgs.findLast((m) => m.type === 'render')?.payload;
+        const localAfter = diag();
+        check('every open designer repaints from the saved setting with its own new frame',
+            !!peerClean && !!peerThemed?.png && peerThemed.png !== peerClean
+            && peerThemed.png !== themed?.png && !peerThemed?.error
+            && (peerThemed?.styleSheetWarnings ?? []).length === 0
+            && localAfter !== localBefore && !!localAfter?.png && localAfter.png !== themed?.png,
+            JSON.stringify({
+                peerChangedFrame: peerThemed?.png !== peerClean,
+                peerNotMagentaFrame: peerThemed?.png !== themed?.png,
+                peerHasPng: !!peerThemed?.png,
+                peerHead: String(peerThemed?.png).slice(0, 32),
+                cleanHead: String(peerClean).slice(0, 32),
+                localNewPayload: localAfter !== localBefore,
+                localLeftMagentaFrame: localAfter?.png !== themed?.png,
+                localHead: String(localAfter?.png).slice(0, 32),
+                peerWarnings: peerThemed?.styleSheetWarnings ?? [],
+                peerError: peerThemed?.error,
+            }));
+        peer.dispose();
+        config['qtDesigner.styleSheet'] = '';
+        diagPanel.dispose();
     }
 
     let blueResourcePng;

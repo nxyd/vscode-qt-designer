@@ -1271,6 +1271,87 @@ main.inspector-auto-hide { display: flex; }
 .info-block .k { color: var(--vscode-descriptionForeground, #888); }
 .info-block a { color: var(--vscode-textLink-foreground, #3794ff); cursor: pointer; }
 
+/* ------------------------------------------- 全局样式表提示（不遮挡画布） */
+
+/* A strip between the toolbars and the designer area: it never overlays the canvas, never
+   blocks a render and disappears as soon as the setting has no problems left. */
+.sheet-warnings {
+    flex: 0 0 auto;
+    margin: 0;
+    border-bottom: 1px solid var(--vscode-panel-border, #444);
+    background: var(--vscode-editorWidget-background, #1e1e1e);
+    color: var(--vscode-foreground, #ccc);
+    font-family: inherit;
+    font-size: 12px;
+    text-align: left;
+    user-select: text;
+}
+
+.sheet-warnings[hidden] { display: none; }
+
+.sheet-warnings-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    width: 100%;
+    margin: 0;
+    padding: 3px 10px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.sheet-warnings-head:focus-visible {
+    outline: 1px solid var(--vscode-focusBorder, #3794ff);
+    outline-offset: -1px;
+}
+
+.sheet-warnings-icon {
+    flex: 0 0 auto;
+    width: 0;
+    height: 0;
+    margin-top: 4px;
+    border-left: 6px solid transparent;
+    border-right: 6px solid transparent;
+    border-bottom: 10px solid var(--vscode-editorWarning-foreground, #cca700);
+}
+
+.sheet-warnings-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.sheet-warnings-chevron {
+    flex: 0 0 auto;
+    width: 0;
+    height: 0;
+    margin-top: 4px;
+    border-top: 5px solid currentColor;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    opacity: 0.7;
+}
+
+.sheet-warnings.open .sheet-warnings-chevron { transform: rotate(180deg); }
+
+/* Plain text only, wrapping inside the strip; the detail list scrolls instead of the page. */
+.sheet-warnings-body {
+    max-height: 30vh;
+    overflow: auto;
+    padding: 0 10px 5px 32px;
+    font-family: inherit;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--vscode-foreground, #ccc);
+}
+
+.sheet-warnings-body[hidden] { display: none; }
+
 /* ---------------------------------------------------------------- 浮层 */
 
 #hud {

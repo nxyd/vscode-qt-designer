@@ -663,5 +663,19 @@
   "{0} is outside the range of {1}": "{0} 超出 {1} 的范围",
   "{0} is outside the range of {1} ({2} to {3})": "{0} 超出 {1} 的范围（{2} 到 {3}）",
   "Enter a number for {0}": "请为 {0} 输入数字",
-  "Unsupported numeric type {0}": "不支持的数字类型 {0}"
+  "Unsupported numeric type {0}": "不支持的数字类型 {0}",
+  "Global style sheet problems": "全局样式表问题",
+  "Global style sheet problems ({0})": "全局样式表问题（{0}）",
+  "Style sheet file not found: {0}": "找不到样式表文件：{0}",
+  "The style sheet path is not a file: {0}": "样式表路径不是文件：{0}",
+  "The style sheet file could not be read: {0}": "无法读取样式表文件：{0}",
+  "The style sheet text could not be written to a temporary file, so it was not applied": "样式表文本无法写入临时文件，因此没有生效",
+  "The whole style sheet is wrapped in quotes, Qt ignores it. Paste the text without the outer quotes of setStyleSheet(\"...\")": "整段样式表被引号包住，Qt 会忽略它。请粘贴去掉 setStyleSheet(\"...\") 外层引号后的内容",
+  "The style sheet looks like C++ code (setStyleSheet(...)), paste only the sheet text": "样式表看起来是 C++ 代码（setStyleSheet(...)），请只粘贴样式表本身",
+  "The style sheet has a rule that is never closed with }": "样式表中有规则没有用 } 闭合",
+  "The style sheet has a } without a matching {": "样式表中有多余的 }，没有对应的 {",
+  "The style sheet has an unclosed url(": "样式表中 url( 缺少右括号",
+  "Qt reported a style sheet problem: {0}": "Qt 报告样式表问题：{0}",
+  "Qt Designer setting problems": "Qt Designer 设置问题",
+  "Qt Designer setting problems ({0})": "Qt Designer 设置问题（{0}）"
 }

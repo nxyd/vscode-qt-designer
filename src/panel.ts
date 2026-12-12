@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
-import { RenderOutput, Renderer, FlatWidget, findWidget, flatten, HelperWidget, HelperProp, PropertyCatalogs, TabRect, TextAnchor } from './render';
+import { RenderOutput, Renderer, FlatWidget, findWidget, flatten, HelperWidget, HelperProp, PropertyCatalogs, StyleSheetIssue, TabRect, TextAnchor } from './render';
 import {
     COMPOUND_FIELDS, DEFAULT_DIALOG_BUTTONS, EditResult, PropEdit, UiIndex, UiWidget, XmlNode, addItem, applyGeometryEdits, applyPropEdits,
     applyWidgetLayout, changeStackingOrder, compoundPropertyValues, detachableLayout, detachWidgetLayout, diffRange,
@@ -115,6 +115,12 @@ export interface RenderPayload {
     font?: string;
     /** Whether a global style sheet was applied */
     styleSheet?: boolean;
+    /**
+     * Problems of the global style sheet setting (missing file, pasted C++ wrapper, broken
+     * structure, a message Qt itself printed). The preview still renders; the webview shows
+     * them in the collapsible warning strip, never as a render error.
+     */
+    styleSheetWarnings?: string[];
 }
 
 /** Qt runtime type -> property tag used in the .ui XML */
@@ -300,6 +306,19 @@ const MAX_UI_BYTES = 4 * 1024 * 1024;
 
 /** Minimum gap between two renders: every render spawns a Qt process, unthrottled it eats the CPU */
 const RENDER_MIN_GAP_MS = 120;
+
+/**
+ * Settings that decide how the preview looks. Saving one of them repaints the open previews,
+ * so the tab does not have to be closed and reopened (`onConfigChanged`). `extraRcc` and
+ * `autoDiscoverStyleResources` are the ones among them that also decide *which resources* are
+ * compiled in, so their change drops the cached frames like an explicit refresh does.
+ * `qmakePath` decides no value of its own but the whole kit: an open panel has to move to the
+ * new qmake without a window reload. `Toolchain.ensure()` compares the configured value with
+ * the one it checked last time, so the switch (or a repair of a broken path) rebuilds on
+ * demand; every key here is simply what makes a saved change repaint at all.
+ */
+const LOOK_SETTINGS = ['styleSheet', 'font', 'style', 'paletteFrom', 'extraRcc', 'autoDiscoverStyleResources', 'qmakePath'];
+const RESOURCE_LOOK_SETTINGS = new Set(['extraRcc', 'autoDiscoverStyleResources']);
 
 const COMMON_PROPS = [
     'objectName',
@@ -643,6 +662,8 @@ interface Session {
     tooLargeWarned?: boolean;
     /** Last degrade note written to the log, so it is not repeated every frame */
     lastWarnKey?: string;
+    /** Last style sheet warning written to the log, so it is not repeated every frame */
+    lastSheetWarnKey?: string;
     /** The panel is disposed. Touching webview / panel APIs afterwards makes VS Code assert */
     disposed?: boolean;
     /**
@@ -665,6 +686,8 @@ interface Session {
     busy: boolean;
     queued: boolean;
     refreshResources?: boolean;
+    /** A forced render was requested while one was running; the queued frame must stay forced */
+    queuedForce?: boolean;
 }
 
 export class PreviewManager implements vscode.Disposable {
@@ -685,6 +708,13 @@ export class PreviewManager implements vscode.Disposable {
             vscode.workspace.onDidCloseTextDocument((d) => this.onClosed(d)),
             // a theme change only affects the canvas colour (CSS variable), no re-render needed
         );
+        // A saved "look" setting has to reach the open previews (see onConfigChanged). Optional:
+        // a minimal host may not offer configuration events at all, then the settings simply
+        // apply to the next panel.
+        if (typeof vscode.workspace.onDidChangeConfiguration === 'function') {
+            this.disposables.push(
+                vscode.workspace.onDidChangeConfiguration((e) => this.onConfigChanged(e)));
+        }
     }
 
     dispose(): void {
@@ -909,6 +939,45 @@ export class PreviewManager implements vscode.Disposable {
         }, delay);
     }
 
+    /**
+     * A preview setting was saved: repaint the panels it belongs to, no close/reopen needed.
+     *
+     * Everything that decides the look (QStyle / font / global QSS / palette) and the resource
+     * list is read at render time, so an open tab keeps the frame of the old value forever -
+     * the user had to close and reopen it to see the new one. Each session is evaluated with
+     * **its own document** as the scope, so a value that only differs in another folder does not
+     * touch panels that still resolve to the same thing, and an unrelated section (editor.*,
+     * another extension) never re-renders anything at all.
+     *
+     * What deliberately does *not* happen here: no webview reload (the panel keeps its
+     * selection, its undo stack and its open dialogs), no XML write, and no reset of the style
+     * picked in the panel toolbar - that pick outranks `qtDesigner.style` in `lookConfig`, so a
+     * change of the setting is invisible for such a panel and re-rendering it would only burn a
+     * Qt process. Re-rendering goes through `render()`, which merges a request into the frame in
+     * flight (`queued` + `queuedForce`) or behind the throttle, so saving several look keys at
+     * once costs one extra frame instead of one per key.
+     */
+    private onConfigChanged(event: vscode.ConfigurationChangeEvent): void {
+        if (!this.sessions.size || typeof event?.affectsConfiguration !== 'function') { return; }
+        for (const session of this.sessions.values()) {
+            if (session.disposed) { continue; }
+            // Scoped per document: only the panels whose effective value really moved.
+            const affected = (key: string) => event.affectsConfiguration(`qtDesigner.${key}`, session.docUri);
+            let look = false;
+            for (const key of LOOK_SETTINGS) {
+                // The toolbar pick wins over the setting for this panel, there is nothing to apply.
+                if (key === 'style' && session.previewStyle !== undefined) { continue; }
+                if (affected(key)) { look = true; break; }
+            }
+            // Both of these decide which .qrc files reach the helper; their compiled output is
+            // cached per file, so the change has to drop the cache like an explicit refresh does.
+            const resources = [...RESOURCE_LOOK_SETTINGS].some((key) => affected(key));
+            if (!look && !resources) { continue; }
+            // force: a saved setting is a user action and not typing - it must not wait out the
+            // throttle behind unrelated frames.
+            void this.render(session, true, resources).catch(() => undefined);
+        }
+    }
 
     /**
      * "Look" settings of the preview: QStyle / font / global style sheet.
@@ -918,30 +987,51 @@ export class PreviewManager implements vscode.Disposable {
      * platform default and does not match; these three options line it up.
      */
     private lookConfig(session: Session): {
-        style?: string; font?: string; qss?: string; paletteFrom?: string;
+        look: { style?: string; font?: string; qss?: string; paletteFrom?: string };
+        issues: StyleSheetIssue[];
     } {
         const cfg = vscode.workspace.getConfiguration('qtDesigner', session.docUri);
         const style = String(session.previewStyle ?? cfg.get<string>('style', '') ?? '').trim();
         const font = String(cfg.get<string>('font', '') ?? '').trim();
+        const issues: StyleSheetIssue[] = [];
         let qss = String(cfg.get<string>('styleSheet', '') ?? '').trim();
         // the setting may hold the sheet itself ("QPushButton { color: red; }") instead of a path;
         // a real path never has a brace in it, so the rule block tells the two apart
         if (qss && qss.includes('{')) {
+            // the text itself is checked by the helper, which has the file either way
             qss = this.renderer.inlineStyleSheet(qss) ?? '';
+            if (!qss) { issues.push({ code: 'inlineWriteFailed' }); }
         } else if (qss && !path.isAbsolute(qss)) {
-            const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+            // Relative to the folder the .ui belongs to (the settings live in that folder's
+            // .vscode/settings.json), the first folder only as a fallback for a loose file.
+            const root = vscode.workspace.getWorkspaceFolder?.(session.docUri)?.uri.fsPath
+                ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
             if (root) { qss = path.resolve(root, qss); }
         }
-        if (qss && !fs.existsSync(qss)) {
-            this.log.appendLine(`[look] style sheet not found: ${qss}`);
-            qss = '';
+        if (qss) {
+            // Cheap check only: the helper reports a real read failure. A path with spaces or
+            // quotes is a path, not a sheet, so it is never treated as a broken style sheet.
+            let stat: fs.Stats | undefined = undefined;
+            try { stat = fs.statSync(qss); } catch { stat = undefined; }
+            if (!stat) {
+                issues.push({ code: 'missingPath', detail: qss });
+            } else if (!stat.isFile()) {
+                issues.push({ code: 'notFile', detail: qss });
+            }
+            if (!stat?.isFile()) {
+                this.log.appendLine(`[look] style sheet not found: ${qss}`);
+                qss = '';
+            }
         }
         const paletteFrom = String(cfg.get<string>('paletteFrom', '') ?? '').trim();
         return {
-            style: style || undefined,
-            font: font || undefined,
-            qss: qss || undefined,
-            paletteFrom: paletteFrom || undefined,
+            look: {
+                style: style || undefined,
+                font: font || undefined,
+                qss: qss || undefined,
+                paletteFrom: paletteFrom || undefined,
+            },
+            issues,
         };
     }
 
@@ -966,6 +1056,9 @@ export class PreviewManager implements vscode.Disposable {
         if (session.busy) {
             session.queued = true;
             session.refreshResources ||= refreshResources;
+            // The frame in `finally` re-renders without `force`; without this a settings change
+            // that lands mid-render would wait out the throttle for no reason.
+            session.queuedForce ||= force;
             return;
         }
         // Throttle: holding an arrow key changes the text every 30 ms and every render spawns
@@ -1009,7 +1102,7 @@ export class PreviewManager implements vscode.Disposable {
             const dragSeqAtRead = session.appliedDragSeq;
             const { root, index } = this.parseDocument(session, text);
             const previewStyleAtStart = session.previewStyle;
-            const look = this.lookConfig(session);
+            const { look, issues: lookIssues } = this.lookConfig(session);
             const lookKey = JSON.stringify({ look, overrides: session.overrides });
             const frame = session.nativeFrame;
             const cached = reuseNativeFrame && !refreshResources && frame?.text === text && frame.look === lookKey
@@ -1111,6 +1204,19 @@ export class PreviewManager implements vscode.Disposable {
                 this.log.appendLine(`[degrade] ${warnings.join('；')}`);
             }
 
+            // Problems of the global style sheet setting: the look level ones (missing file,
+            // unwritable inline sheet) plus what the helper found in the sheet itself. They never
+            // fail the render - the preview shows them in a strip, the log keeps the last set.
+            const styleSheetWarnings = [...lookIssues, ...(out.ok ? out.styleSheetIssues ?? [] : [])]
+                .map(styleSheetWarningText);
+            const sheetKey = styleSheetWarnings.join('|');
+            if (sheetKey !== session.lastSheetWarnKey) {
+                session.lastSheetWarnKey = sheetKey;
+                if (sheetKey) {
+                    this.log.appendLine(`[look] style sheet problems: ${styleSheetWarnings.join('；')}`);
+                }
+            }
+
             const payload: RenderPayload = {
                 gridSize,
                 showGrid: session.showGrid ?? cfg.get<boolean>('showGrid', true),
@@ -1126,6 +1232,7 @@ export class PreviewManager implements vscode.Disposable {
                 missingImageResources: out.missingImageResources,
                 font: out.font,
                 styleSheet: out.styleSheet,
+                styleSheetWarnings,
                 elapsedMs: out.elapsedMs,
                 dirty: doc.isDirty,
                 png: out.png,
@@ -1167,9 +1274,11 @@ export class PreviewManager implements vscode.Disposable {
             session.busy = false;
             if (session.queued) {
                 const refresh = session.refreshResources === true;
+                const forced = refresh || session.queuedForce === true;
                 session.queued = false;
                 session.refreshResources = false;
-                void this.render(session, refresh, refresh);
+                session.queuedForce = false;
+                void this.render(session, forced, refresh);
             }
         }
     }
@@ -2207,7 +2316,7 @@ export class PreviewManager implements vscode.Disposable {
         if (isSpacerClass(cls) || isLayoutClass(cls)) {
             return undefined;
         }
-        const look = this.lookConfig(session);
+        const { look } = this.lookConfig(session);
         // The preview must carry the form's own font, or it will not match the created widget.
         const { text: docText, index } = await this.freshIndex(session);
         const fontNode = index.ordered[0]?.props.get('font')?.node;
@@ -2392,7 +2501,7 @@ export class PreviewManager implements vscode.Disposable {
                 overrides[widget.name] = { ...overrides[widget.name], geometry };
             }
             const out = await this.renderer.render(
-                text, path.dirname(doc.uri.fsPath), index, overrides, this.lookConfig(session),
+                text, path.dirname(doc.uri.fsPath), index, overrides, this.lookConfig(session).look,
                 { tree: false, dragWidgets: names, spriteOnly: resize && spriteOnly });
             if (out.ok && out.dragImages) {
                 return { png: out.png, dragImages: out.dragImages, dragImageSizes: out.dragImageSizes };
@@ -3878,6 +3987,14 @@ ${INSPECTOR_WEBVIEW.styles.map(f => `<link rel="stylesheet" href="${media(f)}">`
       </div>
     </div>
   </div>
+  <div id="sheetWarnings" class="sheet-warnings" aria-label="${vscode.l10n.t('Qt Designer setting problems')}" hidden>
+    <button type="button" id="sheetWarningsToggle" class="sheet-warnings-head" aria-expanded="false" aria-controls="sheetWarningsBody">
+      <span class="sheet-warnings-icon" aria-hidden="true"></span>
+      <span id="sheetWarningsTitle" class="sheet-warnings-title"></span>
+      <span class="sheet-warnings-chevron" aria-hidden="true"></span>
+    </button>
+    <div id="sheetWarningsBody" class="sheet-warnings-body" hidden></div>
+  </div>
   <main id="designerMain" class="inspector-auto-hide">
     <aside id="palette" aria-label="${vscode.l10n.t('Widget box')}">
       <div class="side-search"><input id="paletteSearch" type="search" aria-label="${vscode.l10n.t('Filter the widget box')}" placeholder="${vscode.l10n.t('Filter widgets')}"></div>
@@ -3948,6 +4065,39 @@ const GEOMETRY_FIELDS: Record<string, number> = { x: 0, y: 1, width: 2, height: 
  * into a writable one: x / y / width / height become a new geometry <rect> (geometryEditFor).
  */
 const DERIVED_EDITABLE_PROPS = new Set(Object.keys(GEOMETRY_FIELDS));
+
+/**
+ * One problem of the global style sheet setting as the user reads it. The codes come from
+ * lookConfig (path problems of the extension) and from the helper (structure of the sheet and
+ * the messages the real Qt parser printed), so the wording lives here, once.
+ */
+function styleSheetWarningText(issue: StyleSheetIssue): string {
+    const detail = issue.detail ?? '';
+    switch (issue.code) {
+        case 'missingPath':
+            return vscode.l10n.t('Style sheet file not found: {0}', detail);
+        case 'notFile':
+            return vscode.l10n.t('The style sheet path is not a file: {0}', detail);
+        case 'readFailed':
+            return vscode.l10n.t('The style sheet file could not be read: {0}', detail);
+        case 'inlineWriteFailed':
+            return vscode.l10n.t('The style sheet text could not be written to a temporary file, so it was not applied');
+        case 'quotedWrapper':
+            return vscode.l10n.t('The whole style sheet is wrapped in quotes, Qt ignores it. Paste the text without the outer quotes of setStyleSheet("...")');
+        case 'setStyleSheetCall':
+            return vscode.l10n.t('The style sheet looks like C++ code (setStyleSheet(...)), paste only the sheet text');
+        case 'unclosedBrace':
+            return vscode.l10n.t('The style sheet has a rule that is never closed with }');
+        case 'unexpectedBrace':
+            return vscode.l10n.t('The style sheet has a } without a matching {');
+        case 'unclosedUrl':
+            return vscode.l10n.t('The style sheet has an unclosed url(');
+        case 'qtParseError':
+            return vscode.l10n.t('Qt reported a style sheet problem: {0}', detail);
+        default:
+            return detail ? `${issue.code}: ${detail}` : issue.code;
+    }
+}
 
 /**
  * Qt declares some properties READ-only (`Q_PROPERTY(QString text READ text)`): QProgressBar::text,
