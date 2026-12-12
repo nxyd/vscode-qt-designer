@@ -2,7 +2,7 @@
   "name": "qt-designer",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.2.42",
+  "version": "0.2.43",
   "publisher": "xiaoyongdong",
   "license": "MIT",
   "repository": {

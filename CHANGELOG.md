@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.43
+
+- Create and edit `.qrc` collections: manage prefix and language groups, add or remove files in batches, edit aliases, and preview image entries.
+- Attach or detach a collection from a form, and refresh affected open previews after saving a collection.
+- Paste widgets at the grid-snapped pointer without shifting them to avoid overlaps, then select the copies.
+- Change compatible widget classes, promote widgets to custom classes, and restore their base classes.
+- Keep grid visibility and QSS diagnostics in sync, and resolve extra Qt resources in the form's workspace folder.
+- Use the `Qt Designer:` prefix on VS Code context-menu commands.
+
 ## 0.2.42
 
 - Report QSS parse warnings in the preview instead of failing silently.
