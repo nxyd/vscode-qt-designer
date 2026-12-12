@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.42
+
+- Report QSS parse warnings in the preview instead of failing silently.
+- Refresh the preview live when `qtDesigner.*` settings change.
+- Surface preview diagnostics directly in `settings.json`.
+- Explain Qt kit, style, and palette fallbacks in the preview status.
+- Tolerate malformed preview settings instead of breaking the preview.
+
 ## 0.2.41
 
 - Add typed widget property editors and a Qt-style QSS color picker.
